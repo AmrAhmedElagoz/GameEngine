@@ -62,6 +62,15 @@
 #    define GE_NOINLINE __declspec(noinline)
 #endif
 
+// GE_COLD: a function that rarely runs (assert failures, error reporting). The
+// optimizer moves it and the paths that call it away from hot code. MSVC has no
+// equivalent; GE_NOINLINE still keeps the body out of the caller.
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+#    define GE_COLD [[gnu::cold]]
+#else
+#    define GE_COLD
+#endif
+
 // MSVC only (17.5+): a function whose body is a single static_cast of its
 // argument is replaced by that cast even at /Od, as std::move is. Used by
 // ge::move and ge::forward (D19). Empty elsewhere: Clang and GCC inline them

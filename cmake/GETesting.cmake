@@ -4,13 +4,16 @@
 # NOTE FOR JANE (owner of F0.7, the test harness): this is a MINIMAL version,
 # written by stream A (Amr) on 2026-12-20 so the F0-F2 work can be tested from
 # its first commit. It is yours to replace or extend; keep ge_add_test()'s
-# signature or update its callers. Still missing from F0.7:
-#   - the death-test helper for GE_ASSERT / GE_VERIFY (D5): re-run the test
-#     binary in a child process filtered to one test case, with Windows error
-#     dialogs off (SetErrorMode, WER, _CrtSetReportMode, _set_abort_behavior);
-#     stream A needs it for F1.2 in week 2 and will add a first version there
-#     unless yours lands first;
-#   - the GE_ENSURE record-and-continue handler (needs F1.2's asserts);
+# signature or update its callers.
+# Added by stream A for F1.2 (2026-12-20), first versions, also yours:
+#   - the death-test helper GE_EXPECT_DEATH (D5) and the GE_ENSURE recorder
+#     ge::test::EnsureRecorder (D4): tests/support/include/ge/test/DeathTest.h
+#     and tests/support/DeathTest.cpp (posix_spawn / CreateProcess, the child
+#     filtered to the current test case);
+#   - tests/support/test_main.cpp: a listener that records the running test
+#     case, death-test mode in the child, and on Windows SetErrorMode,
+#     _CrtSetReportMode and _set_abort_behavior for every run.
+# Still missing from F0.7:
 #   - one ctest entry per test case (today: one entry per test binary);
 #   - ge_add_benchmark() (F0.8).
 # Details and the log are in cmake/KT.md.

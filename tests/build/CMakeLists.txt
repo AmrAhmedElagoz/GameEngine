@@ -54,6 +54,20 @@ set_tests_properties(build.missing_export PROPERTIES
     PASS_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_hidden_fn"
     FAIL_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_exported_fn")
 
+# --- D4, F1.3: discarding a Result does not compile --------------------------------
+add_executable(ge_expect_fail_nodiscard EXCLUDE_FROM_ALL expect_fail_nodiscard.cpp)
+target_link_libraries(ge_expect_fail_nodiscard PRIVATE ge::base ge::build_settings)
+set_target_properties(ge_expect_fail_nodiscard PROPERTIES FOLDER "tests/build")
+add_test(NAME build.result_nodiscard
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_nodiscard)
+set_tests_properties(build.result_nodiscard PROPERTIES
+    LABELS "build"
+    # Clang: "ignoring return value of type 'Result<int>' declared with 'nodiscard'
+    # attribute [-Werror,-Wunused-value]"; GCC: "... [-Werror=unused-result]";
+    # MSVC: C4834 (an error by /we4834).
+    PASS_REGULAR_EXPRESSION "Werror,-Wunused-(result|value)|Werror=unused-(result|value)|C4834"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
+
 # --- D10: the CPU check under Intel SDE -----------------------------------------
 # Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no
 # AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code

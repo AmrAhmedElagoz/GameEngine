@@ -174,6 +174,14 @@ if(MSVC)
     # std::any), so it compiles with RTTI really off.
     target_compile_definitions(ge_build_settings INTERFACE
         $<${ge_no_eh}:_HAS_EXCEPTIONS=0> _HAS_STATIC_RTTI=0)
+    # D4: a discarded [[nodiscard]] value (a Result, F1.3) is an error, not a
+    # warning: an ignored error is a bug. MSVC: C4834; clang-cl: Clang's flags
+    # (it reports a [[nodiscard]] class type under -Wunused-value).
+    if(GE_COMPILER_CLANG_CL)
+        target_compile_options(ge_build_settings INTERFACE /clang:-Werror=unused-result /clang:-Werror=unused-value)
+    else()
+        target_compile_options(ge_build_settings INTERFACE /we4834)
+    endif()
     if(GE_COMPILER_CLANG_CL)
         # clang-cl maps /GR- to -fno-rtti-data: no RTTI tables, but typeid and
         # dynamic_cast still compile, as on MSVC. D4 wants them rejected, as on
@@ -205,6 +213,10 @@ if(MSVC)
 else()
     target_compile_options(ge_build_settings INTERFACE
         -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
+        # D4: a discarded [[nodiscard]] value (a Result, F1.3) is an error. GCC
+        # reports it under -Wunused-result, Clang under -Wunused-value for a
+        # [[nodiscard]] class type; the latter also catches `a == b;` typos.
+        -Werror=unused-result -Werror=unused-value
         # D4: no exceptions (except GE_EXCEPTIONS targets), no RTTI.
         "$<$<AND:$<COMPILE_LANGUAGE:CXX>,${ge_no_eh}>:-fno-exceptions>"
         $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
