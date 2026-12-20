@@ -4,6 +4,15 @@
 *.ps1  text eol=crlf
 *.sln  text eol=crlf
 
+# Vendored upstream files stay byte-identical to upstream (third_party/deps.lock
+# pins their sha256), so git must never convert their line endings.
+# Add a line here when vendoring a new library.
+third_party/boost_context/** -text
+third_party/doctest/**       -text
+third_party/nanobench/**     -text
+third_party/rapidhash/**     -text
+third_party/unordered_dense/** -text
+
 # Binary files
 *.png  binary
 *.jpg  binary
