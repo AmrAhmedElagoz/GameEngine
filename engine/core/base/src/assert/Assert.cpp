@@ -81,20 +81,11 @@ Text format_report(const char* macro, const char* outcome, const char* expressio
     return text;
 }
 
-[[noreturn]] void fail(const detail::AssertSite& site, const char* message) noexcept
+// Writes the report, then stops: kAssertExitCode in death-test mode, otherwise
+// after the debugger hook, abort() (the crash handler runs).
+[[noreturn]] void stop(const Text& report) noexcept
 {
-    if (t_in_failure) {
-        // A hook failed while reporting: report the original site minimally and stop.
-        static const char nested[] = "GE: assert failed while reporting an assert failure\n";
-        std::fwrite(nested, 1, sizeof(nested) - 1, stderr);
-        std::abort();
-    }
-    t_in_failure = true;
-    while (g_reporting.test_and_set(std::memory_order_acquire)) {
-        // Another thread is reporting and will end the process.
-    }
-
-    write_text(format_report(site.macro, " failed: ", site.expression, site.file, site.line, message));
+    write_text(report);
     if (g_hooks.print_stack != nullptr) {
         g_hooks.print_stack();
     }
@@ -107,6 +98,27 @@ Text format_report(const char* macro, const char* outcome, const char* expressio
         g_hooks.break_if_debugger_attached();
     }
     std::abort();
+}
+
+// One report at a time, and none from inside the failure path.
+void enter_failure() noexcept
+{
+    if (t_in_failure) {
+        // A hook failed while reporting: report the original site minimally and stop.
+        static const char nested[] = "GE: assert failed while reporting an assert failure\n";
+        std::fwrite(nested, 1, sizeof(nested) - 1, stderr);
+        std::abort();
+    }
+    t_in_failure = true;
+    while (g_reporting.test_and_set(std::memory_order_acquire)) {
+        // Another thread is reporting and will end the process.
+    }
+}
+
+[[noreturn]] void fail(const detail::AssertSite& site, const char* message) noexcept
+{
+    enter_failure();
+    stop(format_report(site.macro, " failed: ", site.expression, site.file, site.line, message));
 }
 
 void format_message(char (&buffer)[kMessageCapacity], fmt::string_view format, fmt::format_args args) noexcept
@@ -167,6 +179,15 @@ void assert_failed_message(const AssertSite& site, fmt::string_view format, fmt:
     char message[kMessageCapacity];
     format_message(message, format, args);
     fail(site, message);
+}
+
+void fatal_error(const char* text) noexcept
+{
+    enter_failure();
+    Text report;
+    report.append(text);
+    report.append("\n");
+    stop(report);
 }
 
 bool ensure_failed(EnsureSite& site) noexcept

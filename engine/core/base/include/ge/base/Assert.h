@@ -101,6 +101,11 @@ template <class... Args>
     assert_failed_message(site, format.get(), fmt::make_format_args(args...));
 }
 
+// A fatal error that is not an assert (out of memory, a fixed buffer
+// exceeded): writes the text and the stack and stops like a failed assert, in
+// every configuration, honoring death-test mode.
+[[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void fatal_error(const char* text) noexcept;
+
 GE_COLD GE_NOINLINE GE_BASE_API bool ensure_failed(EnsureSite& site) noexcept;
 GE_COLD GE_NOINLINE GE_BASE_API bool ensure_failed_message(EnsureSite& site, fmt::string_view format,
                                                            fmt::format_args args) noexcept;

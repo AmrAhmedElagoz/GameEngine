@@ -3,10 +3,9 @@
 
 #include "ge/base/detail/GlobalHeap.h"
 
-#if GE_REPLACE_NEW_DELETE
+#include "ge/base/Allocator.h"
 
-#    include <cstdio>
-#    include <cstdlib>
+#if GE_REPLACE_NEW_DELETE
 
 #    include <mimalloc.h>
 
@@ -18,11 +17,9 @@ namespace ge::detail {
 namespace {
 
 // Out of memory is fatal (D20): no operator new throws or returns null.
-// TODO(F1.2): report through the engine's fatal handler once it exists.
 [[noreturn]] void out_of_memory(std::size_t size, std::size_t alignment) noexcept
 {
-    std::fprintf(stderr, "Fatal: out of memory (requested %zu bytes, alignment %zu)\n", size, alignment);
-    std::abort();
+    allocation_failed("operator new", size, alignment);
 }
 
 }  // namespace

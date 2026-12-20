@@ -56,6 +56,10 @@ target_include_directories(ge_base PUBLIC
 # The object parts compile ge_base's sources but do not link it.
 target_include_directories(ge_base_nolto PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/abi/${GE_FIBER_CONTEXT_ACCESS}/include")
+# The heap backend (src/memory/Heap.cpp): mimalloc, or the system allocator.
+if(GE_ALLOCATOR STREQUAL "mimalloc")
+    target_compile_definitions(ge_base PRIVATE GE_ALLOCATOR_MIMALLOC=1)
+endif()
 if(GE_SHARED_LIBS)
     target_compile_definitions(ge_base
         PRIVATE FMT_LIB_EXPORT TRACY_EXPORTS
