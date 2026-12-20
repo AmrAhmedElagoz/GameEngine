@@ -14,6 +14,8 @@ Run by the ctest "build.binary_policy" for every configuration:
           Debug/Development: native objects
   R14     the mimalloc library defines no malloc/free/operator new (it must
           never override the system allocator)
+  R24     Shipping: no libdwarf (LGPL-2.1) code in a binary that links cpptrace;
+          the other configurations have it (positive control)
 Standard library only (D18).
 """
 
@@ -80,6 +82,7 @@ def main():
     ap.add_argument("--clang", type=int, required=True)
     ap.add_argument("--mimalloc-lib", default="", help="libmimalloc*.a (omit when GE_ALLOCATOR=system)")
     ap.add_argument("--nm", default="nm")
+    ap.add_argument("--cpptrace-binary", default="", help="an executable that links cpptrace")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -146,6 +149,21 @@ def main():
         forbidden = {"malloc", "free", "calloc", "realloc", "_Znwm", "_ZdlPv"} & defined
         check(bool(defined), "R14: mimalloc library symbols readable")
         check(not forbidden, f"R14: mimalloc defines no malloc/free/operator new {sorted(forbidden) or ''}")
+
+    if a.cpptrace_binary:
+        # All symbols, local ones included: with LTO, libdwarf's functions may be
+        # internalized but keep their names in .symtab.
+        out = run([a.nm, a.cpptrace_binary])
+        names = [line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2]
+        check(any("cpptrace" in n for n in names), "R24: cpptrace symbols readable in the cpptrace binary")
+        # libdwarf's API is dwarf_*, its internals _dwarf_*. libgcc's unwinder
+        # (not libdwarf) defines dwarf_reg_size_table.
+        dwarf = sorted(n for n in names if n.startswith(("dwarf_", "_dwarf_"))
+                       and n != "dwarf_reg_size_table")
+        if a.config == "Shipping":
+            check(not dwarf, f"R24: Shipping links no libdwarf {dwarf[:5] or ''}")
+        else:
+            check(bool(dwarf), "R24: non-Shipping configurations link libdwarf (positive control)")
 
     if failures:
         print(f"{len(failures)} check(s) failed")

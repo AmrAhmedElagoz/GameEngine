@@ -1,5 +1,5 @@
 {
-  "_comment": "Pinned third-party dependencies (decision D1). Vendored entries are committed in third_party/<name>/ and every file is hashed. Fetched entries (SDL3, mimalloc, Tracy, {fmt}, cpptrace, libdwarf, zstd) are pinned with `python3 scripts/deps.py pin` and fetched with `python3 scripts/deps.py fetch`, with a hash over the extracted file tree (R19).",
+  "_comment": "Pinned third-party dependencies (decision D1). Vendored entries are committed in third_party/<name>/ and every file is hashed. Fetched entries (SDL3, mimalloc, Tracy, {fmt}, cpptrace, libdwarf) are pinned with `python3 scripts/deps.py pin` and fetched with `python3 scripts/deps.py fetch`, with a hash over the extracted file tree (R19).",
   "format": 1,
   "dependencies": [
     {
@@ -155,7 +155,7 @@
       "tree_sha256": "0c246d3e3375989b5c2416336bbe14aa6e191b74cb1c6b7083bd04febbdb9b57",
       "spdx": "LGPL-2.1-only AND BSD-2-Clause",
       "owner_module": "ge_os (through cpptrace)",
-      "used_for": "DWARF symbolization for cpptrace (Linux only, D12, R20); the libdwarf-lite commit cpptrace v1.0.4 pins. Built with ENABLE_DECOMPRESSION=OFF, so it needs neither zlib nor zstd. LGPL-2.1: see the open question in engine/platform/os/KT.md before it reaches a shipped binary",
+      "used_for": "DWARF symbolization for cpptrace (Linux only, D12, R20); the libdwarf-lite commit cpptrace v1.0.4 pins. Built with ENABLE_DECOMPRESSION=OFF, so it needs neither zlib nor zstd. LGPL-2.1: never linked into Shipping (cpptrace has no symbol back end there, R24, checked by build.binary_policy)",
       "license_files": [
         "COPYING",
         "src/lib/libdwarf/LIBDWARFCOPYRIGHT",

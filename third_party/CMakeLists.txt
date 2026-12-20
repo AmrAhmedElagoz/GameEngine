@@ -9,7 +9,7 @@
 # warnings never fail an engine build.
 #
 # Single-file libraries are committed here and pinned in deps.lock. The larger
-# libraries (SDL3, mimalloc, Tracy, {fmt}, cpptrace with libdwarf and zstd) are
+# libraries (SDL3, mimalloc, Tracy, {fmt}, cpptrace with libdwarf) are
 # fetched by scripts/deps.py into third_party/_src/ and get one wrapper file
 # each in third_party/cmake/ (F0.1, step 3).
 
@@ -227,3 +227,47 @@ ge_dep_set(CPPTRACE_BUILD_TOOLS OFF)
 ge_dep_set(CPPTRACE_DISABLE_CXX_20_MODULES ON)  # D25: no C++20 modules
 add_subdirectory("${cpptrace_dir}" cpptrace EXCLUDE_FROM_ALL SYSTEM)
 add_library(ge3p::cpptrace ALIAS cpptrace-lib)
+
+# Shipping has no in-process symbolizer: cpptrace's symbol back end is "nothing"
+# there, and libdwarf (LGPL-2.1, linked statically) is not linked at all. Shipping
+# never needs one: its crash handler records module, offset and build ID, and
+# traces are symbolized after a restart (D12, D23). Unwinding and object frames
+# (module + offset) still work. Debug, Development and Profile keep symbols.
+# cpptrace picks its back end with one configure-time option for all
+# configurations, so its definition and link are rewritten here per
+# configuration; the check stops configure if a cpptrace update renames them.
+# tests/build/check_binary_policy.py (R24) fails if a dwarf_ symbol reaches a
+# Shipping binary.
+function(ge_cpptrace_no_symbols_in_shipping symbols_define)
+    set(not_shipping "$<NOT:$<CONFIG:Shipping>>")
+    get_target_property(defs cpptrace-lib COMPILE_DEFINITIONS)
+    list(FIND defs "${symbols_define}" index)
+    if(index EQUAL -1)
+        message(FATAL_ERROR "cpptrace no longer defines ${symbols_define}; "
+            "update the Shipping symbol rewrite in third_party/CMakeLists.txt")
+    endif()
+    list(TRANSFORM defs REPLACE "^${symbols_define}$"
+        "$<IF:${not_shipping},${symbols_define},CPPTRACE_GET_SYMBOLS_WITH_NOTHING>")
+    set_property(TARGET cpptrace-lib PROPERTY COMPILE_DEFINITIONS "${defs}")
+    if(TARGET libdwarf::dwarf-static)
+        get_target_property(libs cpptrace-lib LINK_LIBRARIES)
+        get_target_property(interface_libs cpptrace-lib INTERFACE_LINK_LIBRARIES)
+        list(FIND libs "libdwarf::dwarf-static" index)
+        if(index EQUAL -1)
+            message(FATAL_ERROR "cpptrace no longer links libdwarf::dwarf-static; "
+                "update the Shipping symbol rewrite in third_party/CMakeLists.txt")
+        endif()
+        list(TRANSFORM libs REPLACE "^libdwarf::dwarf-static$"
+            "$<${not_shipping}:libdwarf::dwarf-static>")
+        list(TRANSFORM interface_libs REPLACE "^\\$<LINK_ONLY:libdwarf::dwarf-static>$"
+            "$<LINK_ONLY:$<${not_shipping}:libdwarf::dwarf-static>>")
+        set_property(TARGET cpptrace-lib PROPERTY LINK_LIBRARIES "${libs}")
+        set_property(TARGET cpptrace-lib PROPERTY INTERFACE_LINK_LIBRARIES "${interface_libs}")
+    endif()
+endfunction()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ge_cpptrace_no_symbols_in_shipping(CPPTRACE_GET_SYMBOLS_WITH_LIBDWARF)
+else()
+    # DbgHelp stays linked: cpptrace also unwinds with it on Windows.
+    ge_cpptrace_no_symbols_in_shipping(CPPTRACE_GET_SYMBOLS_WITH_DBGHELP)
+endif()
