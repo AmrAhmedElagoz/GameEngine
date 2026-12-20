@@ -20,14 +20,23 @@
 # ctest test "unit.<name>". Adding a test file or a folder needs no CMake edit.
 # If an engine module ge::<name> exists, the binary links it automatically.
 
-# ge_add_test(<name> DIR <dir> [DEPS <modules>...] [LIBS <targets>...])
+# ge_add_test(<name> DIR <dir> [DEPS <modules>...] [LIBS <targets>...]
+#             [EXCEPTION_SOURCES <files>...])
+# EXCEPTION_SOURCES (absolute or relative to DIR) are compiled with exceptions on,
+# like a module's D4 wrapper files; every other file has them off.
 function(ge_add_test name)
-    cmake_parse_arguments(ARG "" "DIR" "DEPS;LIBS" ${ARGN})
+    cmake_parse_arguments(ARG "" "DIR" "DEPS;LIBS;EXCEPTION_SOURCES" ${ARGN})
     if(NOT ARG_DIR)
         set(ARG_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${ARG_DIR}/*.cpp")
-    if(NOT sources)
+    set(eh_sources "")
+    foreach(file IN LISTS ARG_EXCEPTION_SOURCES)
+        cmake_path(ABSOLUTE_PATH file BASE_DIRECTORY "${ARG_DIR}")
+        list(APPEND eh_sources "${file}")
+        list(REMOVE_ITEM sources "${file}")
+    endforeach()
+    if(NOT sources AND NOT eh_sources)
         return()
     endif()
 
@@ -43,6 +52,13 @@ function(ge_add_test name)
 
     target_link_libraries(${target} PRIVATE
         ge_test_main ge3p::doctest ge::build_settings ${deps} ${ARG_LIBS})
+    if(eh_sources)
+        add_library(${target}_exceptions OBJECT ${eh_sources})
+        set_target_properties(${target}_exceptions PROPERTIES GE_EXCEPTIONS ON FOLDER "tests/unit")
+        target_link_libraries(${target}_exceptions PRIVATE
+            ge3p::doctest ge::build_settings ${deps} ${ARG_LIBS})
+        target_sources(${target} PRIVATE $<TARGET_OBJECTS:${target}_exceptions>)
+    endif()
     set_target_properties(${target} PROPERTIES FOLDER "tests/unit")
     ge_split_debug(${target})
 

@@ -7,9 +7,19 @@
 # baseline x86-64 and without LTO, in its own object library (ge_base_baseline)
 # whose object becomes part of ge_base, so no AVX instruction can reach it on any
 # compiler, not even through inlining at link time (cmake/GEModule.cmake).
+#
+# Third-party code owned by base (D1: each library is linked into exactly one
+# engine module): {fmt} and Tracy are public, because base's public headers use
+# fmt/base.h and TracyC.h; mimalloc is private, the backend of HeapAlloc (D20),
+# and is left out when GE_ALLOCATOR is "system" (sanitizer builds).
+set(base_private_libs "")
+if(GE_ALLOCATOR STREQUAL "mimalloc")
+    set(base_private_libs ge3p::mimalloc)
+endif()
 ge_add_module(base
     LAYER core
-    LIBS ge::build_config
+    LIBS ge::build_config ge3p::fmt ge3p::tracy
+    PRIVATE_LIBS ${base_private_libs}
     BASELINE_SOURCES baseline/cpu_check.cpp)
 
 if(GE_SHARED_LIBS)

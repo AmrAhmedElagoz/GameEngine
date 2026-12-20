@@ -10,6 +10,8 @@ Run by the ctest "build.binary_policy" for every configuration:
           and contains no VEX (AVX) or BMI/LZCNT/MOVBE instructions
   D22     Profile/Shipping with Clang: engine objects are LLVM bitcode (ThinLTO);
           Debug/Development: native objects
+  R14     the mimalloc library defines no malloc/free/operator new (it must
+          never override the system allocator)
 Standard library only (D18).
 """
 
@@ -74,6 +76,8 @@ def main():
     ap.add_argument("--readelf", required=True)
     ap.add_argument("--static-libstdcxx", type=int, required=True)
     ap.add_argument("--clang", type=int, required=True)
+    ap.add_argument("--mimalloc-lib", default="", help="libmimalloc*.a (omit when GE_ALLOCATOR=system)")
+    ap.add_argument("--nm", default="nm")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -125,6 +129,14 @@ def main():
             check(test_main and len(bitcode) == len(test_main), "D22: Profile/Shipping objects are ThinLTO bitcode")
         else:
             check(not bitcode, "D22: Debug/Development objects are native (no LTO)")
+
+    if a.mimalloc_lib:
+        # LLVM nm reads both native objects and ThinLTO bitcode.
+        out = run([a.nm, "--defined-only", "--extern-only", a.mimalloc_lib])
+        defined = {line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2}
+        forbidden = {"malloc", "free", "calloc", "realloc", "_Znwm", "_ZdlPv"} & defined
+        check(bool(defined), "R14: mimalloc library symbols readable")
+        check(not forbidden, f"R14: mimalloc defines no malloc/free/operator new {sorted(forbidden) or ''}")
 
     if failures:
         print(f"{len(failures)} check(s) failed")

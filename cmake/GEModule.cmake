@@ -60,9 +60,21 @@ function(_ge_check_deps name rank)
     endforeach()
 endfunction()
 
+# _ge_add_object_part(<module_target> <suffix> <sources> <layer> <libs> <property> <value>...)
+# An object library <module_target>_<suffix> with its own target properties, whose
+# objects become part of the module. Used for BASELINE_SOURCES and EXCEPTION_SOURCES.
+function(_ge_add_object_part target suffix sources layer libs)
+    set(part ${target}_${suffix})
+    add_library(${part} OBJECT ${sources})
+    set_target_properties(${part} PROPERTIES ${ARGN} UNITY_BUILD OFF FOLDER "engine/${layer}")
+    target_link_libraries(${part} PRIVATE ${libs} ge::build_settings)
+    target_include_directories(${part} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_sources(${target} PRIVATE $<TARGET_OBJECTS:${part}>)
+endfunction()
+
 # ge_add_module(<name> LAYER <layer> [DEPS <modules>...] [PRIVATE_DEPS <modules>...]
 #               [LIBS <targets>...] [PRIVATE_LIBS <targets>...]
-#               [BASELINE_SOURCES <files>...])
+#               [BASELINE_SOURCES <files>...] [EXCEPTION_SOURCES <files>...])
 #
 # Creates target ge_<name> with alias ge::<name>. DEPS name other engine modules;
 # LIBS name third-party targets. A module with no sources yet becomes an
@@ -71,8 +83,11 @@ endfunction()
 # library ge_<name>_baseline whose objects become part of the module (D10: code
 # that must run on any x86-64 CPU, such as the CPU check). Keep them outside src/,
 # which is globbed for the normal sources.
+# EXCEPTION_SOURCES are compiled with exceptions on (target property GE_EXCEPTIONS)
+# in an object library ge_<name>_exceptions: the D4 noexcept wrappers around
+# third-party code that throws, such as cpptrace. Also keep them outside src/.
 function(ge_add_module name)
-    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS;BASELINE_SOURCES" ${ARGN})
+    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS;BASELINE_SOURCES;EXCEPTION_SOURCES" ${ARGN})
     if(NOT ARG_LAYER)
         message(FATAL_ERROR "ge_add_module(${name}): LAYER is required")
     endif()
@@ -90,7 +105,7 @@ function(ge_add_module name)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 
-    if(sources OR ARG_BASELINE_SOURCES)
+    if(sources OR ARG_BASELINE_SOURCES OR ARG_EXCEPTION_SOURCES)
         file(GLOB_RECURSE headers CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
@@ -105,19 +120,20 @@ function(ge_add_module name)
             PRIVATE ${priv_deps} ${ARG_PRIVATE_LIBS} ge::build_settings)
         target_compile_features(${target} PUBLIC cxx_std_${GE_CXX_STANDARD})
 
+        # Sources that need other compile rules than the module: each group is an
+        # object library whose objects become part of the module.
         if(ARG_BASELINE_SOURCES)
-            set(baseline ${target}_baseline)
-            add_library(${baseline} OBJECT ${ARG_BASELINE_SOURCES})
-            set_target_properties(${baseline} PROPERTIES
+            _ge_add_object_part(${target} baseline "${ARG_BASELINE_SOURCES}" "${ARG_LAYER}"
+                "${pub_deps};${ARG_LIBS};${priv_deps};${ARG_PRIVATE_LIBS}"
                 GE_CPU_BASELINE_CODE ON                 # baseline -march / no /arch:AVX2
                 INTERPROCEDURAL_OPTIMIZATION OFF        # no LTO: nothing v3 can be
                 INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF  # inlined into it at link time
-                INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF
-                UNITY_BUILD OFF
-                FOLDER "engine/${ARG_LAYER}")
-            target_link_libraries(${baseline} PRIVATE
-                ${pub_deps} ${ARG_LIBS} ${priv_deps} ${ARG_PRIVATE_LIBS} ge::build_settings)
-            target_sources(${target} PRIVATE $<TARGET_OBJECTS:${baseline}>)
+                INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF)
+        endif()
+        if(ARG_EXCEPTION_SOURCES)
+            _ge_add_object_part(${target} exceptions "${ARG_EXCEPTION_SOURCES}" "${ARG_LAYER}"
+                "${pub_deps};${ARG_LIBS};${priv_deps};${ARG_PRIVATE_LIBS}"
+                GE_EXCEPTIONS ON)                       # D4: exceptions on, RTTI still off
         endif()
 
         # Blueprint rule: no OS #ifdefs outside the platform layer. Only platform

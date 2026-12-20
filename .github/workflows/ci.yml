@@ -64,7 +64,12 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl gnupg git xz-utils python3 ninja-build make \
-            libstdc++-12-dev gcc-12 g++-12
+            libstdc++-12-dev gcc-12 g++-12 \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxss-dev libxfixes-dev libxtst-dev libwayland-dev wayland-protocols \
+            libxkbcommon-dev libdecor-0-dev libegl-dev libudev-dev libdbus-1-dev \
+            libibus-1.0-dev pkg-config
+          # The last two lines: SDL3's X11 and Wayland headers (third_party/README.md).
           # D2: GCC 12 is the compatibility compiler and its libstdc++ is the one Clang uses.
           update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
           update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
@@ -133,6 +138,20 @@ jobs:
               ok &= good
           sys.exit(0 if ok else 1)
           EOF
+
+      # D1: pinned dependencies, fetched and hash-checked before configure;
+      # configure itself never touches the network.
+      - name: Cache fetched dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/_src
+          key: deps-${{ hashFiles('third_party/deps.lock') }}
+
+      - name: Fetch and verify dependencies
+        run: |
+          python3 scripts/deps.py fetch
+          python3 scripts/deps.py verify
+          python3 scripts/deps.py notices --check
 
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
@@ -216,6 +235,22 @@ jobs:
           $got = (& C:\LLVM\bin\clang-cl.exe --version | Select-Object -First 1)
           Write-Host "clang-cl: $got (want ${{ steps.llvm.outputs.version }})"
           if ($got -notmatch [regex]::Escape("version ${{ steps.llvm.outputs.version }}")) { exit 1 }
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party/_src
+          key: deps-${{ hashFiles('third_party/deps.lock') }}
+
+      # The same tree hashes as on Linux: deps.py writes files from git's object
+      # store, never through a checkout, so line endings cannot differ (D1).
+      - name: Fetch and verify dependencies
+        shell: pwsh
+        run: |
+          python scripts/deps.py fetch
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python scripts/deps.py verify
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # The compiler, linker and archiver are passed by full path so the pinned
       # LLVM wins over any clang-cl that Visual Studio or the runner image puts on

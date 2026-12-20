@@ -1,5 +1,5 @@
 {
-  "_comment": "Pinned third-party dependencies (decision D1). Vendored entries are committed in third_party/<name>/ and every file is hashed. Fetched entries (SDL3, mimalloc, Tracy, {fmt}, cpptrace, libdwarf, zstd) are added by scripts/deps.py in task F0.1, step 3, with a hash over the extracted file tree (R19). Edit only through scripts/deps.py once it exists.",
+  "_comment": "Pinned third-party dependencies (decision D1). Vendored entries are committed in third_party/<name>/ and every file is hashed. Fetched entries (SDL3, mimalloc, Tracy, {fmt}, cpptrace, libdwarf, zstd) are pinned with `python3 scripts/deps.py pin` and fetched with `python3 scripts/deps.py fetch`, with a hash over the extracted file tree (R19).",
   "format": 1,
   "dependencies": [
     {
@@ -14,7 +14,10 @@
       "files": {
         "LICENSE.txt": "0fe0b331fa1513dcce8604ff1fa925f32d1cea17d8aeb1c2471fad40d291adc5",
         "include/doctest/doctest.h": "cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421"
-      }
+      },
+      "license_files": [
+        "LICENSE.txt"
+      ]
     },
     {
       "name": "nanobench",
@@ -28,7 +31,10 @@
       "files": {
         "LICENSE": "2d95503b8a8578c5dc2d2f6ec31fb7e523f74c752005951492210879dc5c6a4f",
         "include/nanobench.h": "c43312e53217f6ab9ab272b65e22096a44774a9162145b5ad0e1981428982d74"
-      }
+      },
+      "license_files": [
+        "LICENSE"
+      ]
     },
     {
       "name": "unordered_dense",
@@ -43,7 +49,10 @@
         "LICENSE": "4f5a62734899ec0ba85d3e8264a7ed1fcb4bcb8f0b4359c0afd627b6314ae599",
         "include/ankerl/stl.h": "36a65ffb9bf5e03cbcae784f942b235a9c7136e08851380e637d1402a4e38685",
         "include/ankerl/unordered_dense.h": "eb8165f88514c6a37a6cd92344b78ac70191f569c2d2d3c8efb788b919c9444d"
-      }
+      },
+      "license_files": [
+        "LICENSE"
+      ]
     },
     {
       "name": "rapidhash",
@@ -57,7 +66,10 @@
       "files": {
         "LICENSE": "66bd64605a9dd4830c15ecdbef51ad0af49e467958e543fcd712c330646e7bfd",
         "include/rapidhash.h": "807874eeb23339eaa4b435fbadd33d46718c88e32f3eb67bab3eb965eecc626e"
-      }
+      },
+      "license_files": [
+        "LICENSE"
+      ]
     },
     {
       "name": "boost_context",
@@ -73,7 +85,96 @@
         "asm/jump_x86_64_sysv_elf_gas.S": "560c7fa5b5c4476999e50e54a6b14efaddb7c7f42a8de8165cd1336c71c93ef0",
         "asm/make_x86_64_sysv_elf_gas.S": "822eb4db4451d54af7c1bf4f66c193c166d01264e12c3d67f8a89beaf7839738",
         "asm/ontop_x86_64_sysv_elf_gas.S": "9f8d3ee83caf715cb2457f1612bfa852efda6966968007efe5e15d5f4517b2bc"
-      }
+      },
+      "license_files": [
+        "LICENSE_1_0.txt"
+      ]
+    },
+    {
+      "name": "fmt",
+      "kind": "fetched",
+      "version": "12.2.1",
+      "repo": "https://github.com/fmtlib/fmt.git",
+      "commit": "208219daff58f2a7438f6931cc2ddc358acf33ef",
+      "tree_sha256": "ffdd3344b10badf9057b63df73d787f198ad0b6989a5f16782b945c1ebb5a6ee",
+      "spdx": "MIT",
+      "owner_module": "ge_base",
+      "used_for": "string formatting for logging and asserts (D3); public headers include only fmt/base.h",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "mimalloc",
+      "kind": "fetched",
+      "version": "v3.7.2",
+      "repo": "https://github.com/microsoft/mimalloc.git",
+      "commit": "d152301e379fd5040408a9a1f60b4b0db9811ab4",
+      "tree_sha256": "4a22f8178b5fc0d12c37bf4be78c4c486ae390bc4dd3cfb2b2427b811e76da65",
+      "spdx": "MIT",
+      "owner_module": "ge_base",
+      "used_for": "general allocator backend of HeapAlloc (D20); never overrides malloc (R14)",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "tracy",
+      "kind": "fetched",
+      "version": "v0.15.1",
+      "repo": "https://github.com/wolfpld/tracy.git",
+      "commit": "460c346d4ffae20469ce628e102ba13aace947e7",
+      "tree_sha256": "a7a66e7ded3c5b67330d7e3733f3364058a295bd71b26579be43eb1c329fcf2b",
+      "spdx": "BSD-3-Clause",
+      "owner_module": "ge_base",
+      "used_for": "profiler client (F1.5); the Tracy profiler GUI must be the same version, 0.15.1",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    {
+      "name": "sdl3",
+      "kind": "fetched",
+      "version": "release-3.4.22",
+      "repo": "https://github.com/libsdl-org/SDL.git",
+      "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+      "tree_sha256": "62002945353f8a4193e19ea926cb5a77b0c15bae332c3feb70b6dffc14ec86eb",
+      "spdx": "Zlib",
+      "owner_module": "ge_os",
+      "used_for": "windows, events, input, gamepads, haptics (platform layer, F5)",
+      "license_files": [
+        "LICENSE.txt"
+      ]
+    },
+    {
+      "name": "libdwarf",
+      "kind": "fetched",
+      "version": "v2.1.0",
+      "repo": "https://github.com/jeremy-rifkin/libdwarf-lite.git",
+      "commit": "5dfb2cd2aacf2bf473e5bfea79e41289f88b3a5f",
+      "tree_sha256": "0c246d3e3375989b5c2416336bbe14aa6e191b74cb1c6b7083bd04febbdb9b57",
+      "spdx": "LGPL-2.1-only AND BSD-2-Clause",
+      "owner_module": "ge_os (through cpptrace)",
+      "used_for": "DWARF symbolization for cpptrace (Linux only, D12, R20); the libdwarf-lite commit cpptrace v1.0.4 pins. Built with ENABLE_DECOMPRESSION=OFF, so it needs neither zlib nor zstd. LGPL-2.1: see the open question in engine/platform/os/KT.md before it reaches a shipped binary",
+      "license_files": [
+        "COPYING",
+        "src/lib/libdwarf/LIBDWARFCOPYRIGHT",
+        "src/lib/libdwarf/LGPL.txt"
+      ]
+    },
+    {
+      "name": "cpptrace",
+      "kind": "fetched",
+      "version": "v1.0.4",
+      "repo": "https://github.com/jeremy-rifkin/cpptrace.git",
+      "commit": "3db8da80111171c219ab5839905771386bee06b3",
+      "tree_sha256": "4df5d2da667a143e350b025696aa718e55518e5cd13cc514dbc1de226c11a1bf",
+      "spdx": "MIT",
+      "owner_module": "ge_os",
+      "used_for": "stack traces for asserts and diagnostics (D12, F5.14); built with exceptions and called only through a noexcept wrapper (D4)",
+      "license_files": [
+        "LICENSE"
+      ]
     }
   ]
 }

@@ -64,6 +64,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(GE_SHARED_LIBS OR GE_SANITIZERS)
         set(static_libstdcxx 0)
     endif()
+    set(mimalloc_args "")
+    if(TARGET ge3p::mimalloc)
+        # llvm-nm reads ThinLTO bitcode; GNU nm cannot without the LTO plugin.
+        find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${CMAKE_CXX_COMPILER}/..")
+        set(nm_tool "${CMAKE_NM}")
+        if(GE_LLVM_NM)
+            set(nm_tool "${GE_LLVM_NM}")
+        endif()
+        set(mimalloc_args --mimalloc-lib $<TARGET_FILE:ge3p::mimalloc> --nm ${nm_tool})
+    endif()
     set(clang 0)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(clang 1)
@@ -77,6 +87,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --objdump ${CMAKE_OBJDUMP}
             --readelf ${CMAKE_READELF}
             --static-libstdcxx ${static_libstdcxx}
-            --clang ${clang})
+            --clang ${clang}
+            ${mimalloc_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
 endif()

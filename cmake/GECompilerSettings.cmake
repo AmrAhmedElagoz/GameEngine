@@ -15,6 +15,15 @@
 include(CheckIPOSupported)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+# D2: one language standard for everything, dependencies included. Without it a
+# dependency compiles with the compiler's default (C++14 on clang-cl, C++17 on
+# Clang), so a compiled library such as {fmt} and the engine code that includes
+# its headers would see different standards.
+set(CMAKE_CXX_STANDARD ${GE_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# D25: no C++20 modules. Without this, CMake scans every C++20 source for module
+# dependencies (an extra build step per file, and Ninja 1.11+ required).
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)   # modules may become shared libs (hot reload)
 
@@ -79,11 +88,6 @@ if(GE_COMPILER_GNU_LIKE)
     add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
 endif()
 
-# D19: windows.h macros must not break ge::min / ge::max.
-if(WIN32)
-    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
-endif()
-
 # Sanitizers (F0.5). They reach the dependencies too.
 if(GE_SANITIZERS AND NOT MSVC)
     list(JOIN GE_SANITIZERS "," ge_san)
@@ -137,14 +141,25 @@ add_library(ge::build_settings ALIAS ge_build_settings)
 
 target_compile_features(ge_build_settings INTERFACE cxx_std_${GE_CXX_STANDARD})
 
+# D4: exceptions are off in engine code, except in targets with the GE_EXCEPTIONS
+# property: the noexcept wrappers around third-party code that throws (cpptrace).
+# ge_add_module's EXCEPTION_SOURCES builds such a target (cmake/GEModule.cmake).
+set(ge_no_eh "$<NOT:$<BOOL:$<TARGET_PROPERTY:GE_EXCEPTIONS>>>")
+# D19: windows.h macros must not break ge::min / ge::max. Engine code only:
+# dependencies never see engine headers, and some define these themselves.
+if(WIN32)
+    target_compile_definitions(ge_build_settings INTERFACE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 if(MSVC)
     target_compile_options(ge_build_settings INTERFACE
         /W4 /permissive- /utf-8 /Zc:__cplusplus
-        # D4: no exceptions, no RTTI.
-        $<$<COMPILE_LANGUAGE:CXX>:/EHs-c-;/GR->)
+        # D4: no exceptions (except GE_EXCEPTIONS targets), no RTTI.
+        "$<$<COMPILE_LANGUAGE:CXX>:$<IF:${ge_no_eh},/EHs-c-,/EHsc>;/GR->")
     # _HAS_STATIC_RTTI=0: MSVC's STL stops using typeid (std::function::target_type,
     # std::any), so it compiles with RTTI really off.
-    target_compile_definitions(ge_build_settings INTERFACE _HAS_EXCEPTIONS=0 _HAS_STATIC_RTTI=0)
+    target_compile_definitions(ge_build_settings INTERFACE
+        $<${ge_no_eh}:_HAS_EXCEPTIONS=0> _HAS_STATIC_RTTI=0)
     if(GE_COMPILER_CLANG_CL)
         # clang-cl maps /GR- to -fno-rtti-data: no RTTI tables, but typeid and
         # dynamic_cast still compile, as on MSVC. D4 wants them rejected, as on
@@ -166,8 +181,9 @@ if(MSVC)
 else()
     target_compile_options(ge_build_settings INTERFACE
         -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
-        # D4: no exceptions, no RTTI.
-        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
+        # D4: no exceptions (except GE_EXCEPTIONS targets), no RTTI.
+        "$<$<AND:$<COMPILE_LANGUAGE:CXX>,${ge_no_eh}>:-fno-exceptions>"
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     if(GE_WARNINGS_AS_ERRORS)
         target_compile_options(ge_build_settings INTERFACE -Werror)
     endif()

@@ -62,3 +62,142 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64
     add_library(ge3p::fcontext ALIAS ge3p_fcontext)
     set_target_properties(ge3p_fcontext PROPERTIES LINKER_LANGUAGE C FOLDER "third_party")
 endif()
+
+# ==============================================================================
+# Fetched dependencies (D1): sources in third_party/_src/, checked against
+# deps.lock by GEDeps.cmake, built with add_subdirectory(... SYSTEM) so they get
+# the engine's codegen flags but keep their own warnings. Each one is linked into
+# exactly one engine module (D1): {fmt}, Tracy, mimalloc -> ge_base;
+# SDL3, cpptrace (+ libdwarf) -> ge_os.
+# ==============================================================================
+include(cmake/GEDeps.cmake)
+
+# Options are forced into the cache so the libraries' own option() calls cannot
+# override them; they are pinned build settings, not user choices.
+macro(ge_dep_set name value)
+    set(${name} ${value} CACHE INTERNAL "pinned by third_party/CMakeLists.txt")
+endmacro()
+
+# --- {fmt} (D3) ----------------------------------------------------------------
+ge_dep_source_dir(fmt fmt_dir)
+ge_dep_set(FMT_INSTALL OFF)
+ge_dep_set(FMT_TEST OFF)
+ge_dep_set(FMT_DOC OFF)
+ge_dep_set(FMT_FUZZ OFF)
+ge_dep_set(FMT_OS OFF)          # no OS-specific APIs: the engine has its own (os)
+ge_dep_set(FMT_MODULE OFF)      # D25: no C++20 modules
+ge_dep_set(FMT_UNICODE ON)      # D24: UTF-8 everywhere
+add_subdirectory("${fmt_dir}" fmt EXCLUDE_FROM_ALL SYSTEM)
+# D3: no exceptions (errors go to fmt's assert handler), no locale. Public, so
+# every file that includes fmt sees the same configuration.
+target_compile_definitions(fmt PUBLIC FMT_EXCEPTIONS=0 FMT_USE_LOCALE=0)
+add_library(ge3p::fmt ALIAS fmt)
+
+# --- mimalloc (D20) -------------------------------------------------------------
+ge_dep_source_dir(mimalloc mimalloc_dir)
+ge_dep_set(MI_OVERRIDE OFF)       # R14: never define malloc/free
+ge_dep_set(MI_OVERRIDE_CXX OFF)   # the engine replaces operator new itself (F2.3, R16)
+ge_dep_set(MI_WIN_REDIRECT OFF)
+ge_dep_set(MI_BUILD_SHARED OFF)
+ge_dep_set(MI_BUILD_STATIC ON)
+ge_dep_set(MI_BUILD_OBJECT OFF)
+ge_dep_set(MI_BUILD_TESTS OFF)
+ge_dep_set(MI_NO_OPT_ARCH ON)     # D10: no -march=haswell of its own; it gets the engine's
+add_subdirectory("${mimalloc_dir}" mimalloc EXCLUDE_FROM_ALL SYSTEM)
+add_library(ge3p::mimalloc ALIAS mimalloc-static)
+
+# --- Tracy (F1.5, R17) -----------------------------------------------------------
+# Client only. TRACY_ENABLE is set per configuration below (off in Shipping, D21).
+# Tracy mangles its symbol names by these defines, so a file compiled with other
+# TRACY_* values fails to link instead of misbehaving.
+ge_dep_source_dir(tracy tracy_dir)
+ge_dep_set(TRACY_STATIC ON)
+ge_dep_set(TRACY_ENABLE OFF)
+if(GE_TRACY_CAPTURE_STARTUP)
+    ge_dep_set(TRACY_ON_DEMAND OFF)
+else()
+    ge_dep_set(TRACY_ON_DEMAND ON)          # 2.1: no events buffered without a profiler
+endif()
+ge_dep_set(TRACY_FIBERS ON)                 # D11
+ge_dep_set(TRACY_MANUAL_LIFETIME ON)        # R17: started at its point in the startup
+                                            # order; implies TRACY_DELAYED_INIT since 0.15
+ge_dep_set(TRACY_NO_CRASH_HANDLER ON)       # the engine's crash handler owns signals (D23)
+add_subdirectory("${tracy_dir}" tracy EXCLUDE_FROM_ALL SYSTEM)
+target_compile_definitions(TracyClient PUBLIC $<$<NOT:$<CONFIG:Shipping>>:TRACY_ENABLE>)
+add_library(ge3p::tracy ALIAS TracyClient)
+
+# --- SDL3 (platform layer, F5) ----------------------------------------------------
+ge_dep_source_dir(sdl3 sdl3_dir)
+ge_dep_set(SDL_SHARED OFF)
+ge_dep_set(SDL_STATIC ON)
+ge_dep_set(SDL_TEST_LIBRARY OFF)
+ge_dep_set(SDL_TESTS OFF)
+ge_dep_set(SDL_EXAMPLES OFF)
+ge_dep_set(SDL_INSTALL OFF)
+# Subsystems: only what the platform layer needs (F0.1): video and events,
+# joystick/gamepad, haptic, HIDAPI. Audio is the engine's own mixer (phase 4).
+foreach(sub AUDIO GPU RENDER CAMERA POWER SENSOR DIALOG TRAY)
+    ge_dep_set(SDL_${sub} OFF)
+endforeach()
+foreach(sub VIDEO JOYSTICK HAPTIC HIDAPI)
+    ge_dep_set(SDL_${sub} ON)
+endforeach()
+ge_dep_set(SDL_OPENGL OFF)          # phase 2 renders with Vulkan (D3D12 optional)
+ge_dep_set(SDL_OPENGLES OFF)
+ge_dep_set(SDL_VULKAN ON)           # window surfaces for the phase 2 RHI
+ge_dep_set(SDL_OFFSCREEN ON)        # F7.2 scripted input test, G3 smoke test
+ge_dep_set(SDL_DUMMYVIDEO ON)
+ge_dep_set(SDL_KMSDRM OFF)          # no console-mode displays
+ge_dep_set(SDL_LIBURING OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ge_dep_set(SDL_X11 ON)          # D15: Wayland first, X11 fallback, both required
+    ge_dep_set(SDL_WAYLAND ON)
+    ge_dep_set(SDL_DEPS_SHARED ON)  # X11/Wayland libraries are loaded at run time, so
+                                    # shipped binaries still need only glibc (D2)
+endif()
+set(sdl3_bin "${CMAKE_CURRENT_BINARY_DIR}/sdl3")
+add_subdirectory("${sdl3_dir}" "${sdl3_bin}" EXCLUDE_FROM_ALL SYSTEM)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # SDL silently drops a video backend whose development headers are missing.
+    # The gate needs both (G3, D15), so a build without one stops here.
+    file(READ "${sdl3_bin}/CMakeFiles/SDL_build_config.h.intermediate" sdl_config)
+    foreach(driver X11 WAYLAND)
+        if(NOT sdl_config MATCHES "#define SDL_VIDEO_DRIVER_${driver} 1")
+            message(FATAL_ERROR "GE: SDL3 was configured without its ${driver} video driver. "
+                "Install the development packages listed in third_party/README.md.")
+        endif()
+    endforeach()
+endif()
+add_library(ge3p::sdl3 ALIAS SDL3-static)
+
+# --- cpptrace + libdwarf (D12, R20) -----------------------------------------------
+# cpptrace calls find_package(libdwarf) when CPPTRACE_USE_EXTERNAL_LIBDWARF is on;
+# a redirect config file answers it with the pinned libdwarf target, so nothing is
+# fetched at configure time. libdwarf is built without decompression support:
+# that would need zlib and zstd, and the engine never compresses debug sections.
+# Windows uses DbgHelp and needs neither.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ge_dep_source_dir(libdwarf libdwarf_dir)
+    ge_dep_set(BUILD_NON_SHARED ON)
+    ge_dep_set(BUILD_SHARED OFF)
+    ge_dep_set(BUILD_DWARFDUMP OFF)
+    ge_dep_set(BUILD_DWARFEXAMPLE OFF)
+    ge_dep_set(BUILD_DWARFGEN OFF)
+    ge_dep_set(DO_TESTING OFF)
+    ge_dep_set(ENABLE_DECOMPRESSION OFF)
+    ge_dep_set(PIC_ALWAYS ON)
+    add_subdirectory("${libdwarf_dir}" libdwarf EXCLUDE_FROM_ALL SYSTEM)
+    file(WRITE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/libdwarf-config.cmake"
+        "# Generated by third_party/CMakeLists.txt: libdwarf comes from the pinned\n"
+        "# sources (target libdwarf::dwarf-static), never from the system.\n"
+        "set(libdwarf_FOUND TRUE)\n")
+    ge_dep_set(CPPTRACE_USE_EXTERNAL_LIBDWARF ON)
+endif()
+ge_dep_source_dir(cpptrace cpptrace_dir)
+ge_dep_set(CPPTRACE_PROVIDE_EXPORT_SET OFF)  # the pinned libdwarf has no export set
+ge_dep_set(CPPTRACE_STD_FORMAT OFF)          # D3: no std::format (GCC 12 has none)
+ge_dep_set(CPPTRACE_BUILD_TESTING OFF)
+ge_dep_set(CPPTRACE_BUILD_TOOLS OFF)
+ge_dep_set(CPPTRACE_DISABLE_CXX_20_MODULES ON)  # D25: no C++20 modules
+add_subdirectory("${cpptrace_dir}" cpptrace EXCLUDE_FROM_ALL SYSTEM)
+add_library(ge3p::cpptrace ALIAS cpptrace-lib)
