@@ -31,6 +31,7 @@ jobs:
   linux:
     name: linux ${{ matrix.preset }} ${{ matrix.config }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60   # a hung test fails the job instead of holding the runner for 6 h
     # D2: Linux binaries are built in an Ubuntu 22.04 container with libstdc++ 12.
     container:
       image: ubuntu:22.04
@@ -161,12 +162,15 @@ jobs:
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
 
+      # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
+      # test instead of holding the runner (tests/build sets 120 s for SDE).
       - name: Test
-        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
+        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
   windows:
     name: windows ${{ matrix.preset }} ${{ matrix.config }}
     runs-on: windows-2022
+    timeout-minutes: 60   # a hung test fails the job instead of holding the runner for 6 h
     strategy:
       fail-fast: false
       matrix:
@@ -275,5 +279,7 @@ jobs:
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
 
+      # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
+      # test instead of holding the runner (tests/build sets 120 s for SDE).
       - name: Test
-        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
+        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600

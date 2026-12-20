@@ -66,8 +66,11 @@ find_program(GE_SDE_EXECUTABLE NAMES sde64 sde
 if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME build.cpu_check_sde_without_avx2
         COMMAND ${GE_SDE_EXECUTABLE} -snb -- $<TARGET_FILE:ge_test_base>)
+    # TIMEOUT: a run takes about a second, so a hang fails in two minutes instead
+    # of blocking the job (ctest kills the whole process tree).
     set_tests_properties(build.cpu_check_sde_without_avx2 PROPERTIES
         LABELS "build;sde"
+        TIMEOUT 120
         PASS_REGULAR_EXPRESSION "This CPU is missing:.* AVX2"
         FAIL_REGULAR_EXPRESSION "invalid opcode|SDE ERROR|test cases:")
     add_test(NAME build.cpu_check_sde_haswell
@@ -76,8 +79,18 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" A
     # emulation must not count as a pass.
     set_tests_properties(build.cpu_check_sde_haswell PROPERTIES
         LABELS "build;sde"
+        TIMEOUT 120
         PASS_REGULAR_EXPRESSION "Status: SUCCESS"
         FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+    # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
+    # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
+    # engine) running inside the same process: an intermittent hang that a
+    # timeout cannot end, because the stopped process never receives the signal.
+    # Leaks are still checked by unit.base, which runs the same binary without SDE.
+    if("address" IN_LIST GE_SANITIZERS)
+        set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
+            PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+    endif()
 elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
 endif()
