@@ -61,13 +61,18 @@ function(_ge_check_deps name rank)
 endfunction()
 
 # ge_add_module(<name> LAYER <layer> [DEPS <modules>...] [PRIVATE_DEPS <modules>...]
-#               [LIBS <targets>...] [PRIVATE_LIBS <targets>...])
+#               [LIBS <targets>...] [PRIVATE_LIBS <targets>...]
+#               [BASELINE_SOURCES <files>...])
 #
 # Creates target ge_<name> with alias ge::<name>. DEPS name other engine modules;
 # LIBS name third-party targets. A module with no sources yet becomes an
 # INTERFACE target, so the dependency graph exists before the code does.
+# BASELINE_SOURCES are compiled for baseline x86-64 and without LTO, in an object
+# library ge_<name>_baseline whose objects become part of the module (D10: code
+# that must run on any x86-64 CPU, such as the CPU check). Keep them outside src/,
+# which is globbed for the normal sources.
 function(ge_add_module name)
-    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS" ${ARGN})
+    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS;BASELINE_SOURCES" ${ARGN})
     if(NOT ARG_LAYER)
         message(FATAL_ERROR "ge_add_module(${name}): LAYER is required")
     endif()
@@ -85,7 +90,7 @@ function(ge_add_module name)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 
-    if(sources)
+    if(sources OR ARG_BASELINE_SOURCES)
         file(GLOB_RECURSE headers CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
@@ -99,6 +104,21 @@ function(ge_add_module name)
             PUBLIC  ${pub_deps} ${ARG_LIBS}
             PRIVATE ${priv_deps} ${ARG_PRIVATE_LIBS} ge::build_settings)
         target_compile_features(${target} PUBLIC cxx_std_${GE_CXX_STANDARD})
+
+        if(ARG_BASELINE_SOURCES)
+            set(baseline ${target}_baseline)
+            add_library(${baseline} OBJECT ${ARG_BASELINE_SOURCES})
+            set_target_properties(${baseline} PROPERTIES
+                GE_CPU_BASELINE_CODE ON                 # baseline -march / no /arch:AVX2
+                INTERPROCEDURAL_OPTIMIZATION OFF        # no LTO: nothing v3 can be
+                INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF  # inlined into it at link time
+                INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF
+                UNITY_BUILD OFF
+                FOLDER "engine/${ARG_LAYER}")
+            target_link_libraries(${baseline} PRIVATE
+                ${pub_deps} ${ARG_LIBS} ${priv_deps} ${ARG_PRIVATE_LIBS} ge::build_settings)
+            target_sources(${target} PRIVATE $<TARGET_OBJECTS:${baseline}>)
+        endif()
 
         # Blueprint rule: no OS #ifdefs outside the platform layer. Only platform
         # modules get the GE_PLATFORM_* macros.

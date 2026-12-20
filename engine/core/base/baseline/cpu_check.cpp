@@ -4,8 +4,9 @@
 // F16C, LZCNT, MOVBE). On an older CPU the first such instruction would crash
 // with no explanation, so this file checks the CPU first and reports what is
 // missing. It must therefore:
-//   - be compiled for baseline x86-64 and without LTO (engine/core/base/CMakeLists.txt),
-//     so no AVX instruction can appear here, not even through inlining;
+//   - be compiled for baseline x86-64 and without LTO, on every compiler: it is a
+//     BASELINE_SOURCES file of ge_base (engine/core/base/CMakeLists.txt), so no AVX
+//     instruction can appear here, not even through inlining;
 //   - run before every other initializer: init_priority 101 on Linux (the first
 //     priority available to programs), #pragma init_seg(compiler) on Windows;
 //   - stay linked: ge_base forces this object into every binary with

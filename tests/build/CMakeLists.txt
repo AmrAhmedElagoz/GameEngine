@@ -14,15 +14,20 @@ add_test(NAME build.no_exceptions
     COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_throw)
 set_tests_properties(build.no_exceptions PROPERTIES
     LABELS "build"
-    # Clang/clang-cl | GCC | MSVC (C4530 is an error, /we4530)
-    PASS_REGULAR_EXPRESSION "exceptions disabled|exception handling disabled|C4530")
+    # Clang/clang-cl: "cannot use 'try' with exceptions disabled";
+    # GCC: "exception handling disabled"; MSVC: C4530 (an error through /we4530).
+    # FAIL guards against a pass on an unrelated message after a successful build.
+    PASS_REGULAR_EXPRESSION "exceptions disabled|exception handling disabled|C4530"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
 
 add_test(NAME build.no_rtti
     COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_rtti)
 set_tests_properties(build.no_rtti PROPERTIES
     LABELS "build"
-    # Clang/clang-cl | GCC | MSVC (C4541 is an error, /we4541)
-    PASS_REGULAR_EXPRESSION "-fno-rtti|-frtti|C4541")
+    # Clang/clang-cl: "use of typeid requires -frtti"; GCC: "cannot use 'typeid'
+    # with '-fno-rtti'"; MSVC: C4541 (an error through /we4541).
+    PASS_REGULAR_EXPRESSION "-fno-rtti|-frtti|C4541"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
 
 # --- D10: the CPU check under Intel SDE -----------------------------------------
 # Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no

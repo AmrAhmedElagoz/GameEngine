@@ -48,16 +48,26 @@ endif()
 set(ge_c_cxx "$<COMPILE_LANGUAGE:C,CXX>")
 
 # D10: CPU baseline and floating point. No fast-math; FMA only through explicit
-# intrinsics, never by contraction.
+# intrinsics, never by contraction. Targets with the GE_CPU_BASELINE_CODE
+# property (the D10 CPU check, ge_add_module's BASELINE_SOURCES) are compiled for
+# baseline x86-64 instead: they must run on any x86-64 CPU. A target property,
+# not a later flag on the same command line, so it works on every compiler (MSVC
+# cannot lower /arch for one file without a D9025 warning).
+set(ge_v3_code "$<AND:${ge_c_cxx},$<NOT:$<BOOL:$<TARGET_PROPERTY:GE_CPU_BASELINE_CODE>>>>")
+set(ge_baseline_code "$<AND:${ge_c_cxx},$<BOOL:$<TARGET_PROPERTY:GE_CPU_BASELINE_CODE>>>")
 if(GE_COMPILER_GNU_LIKE)
     add_compile_options(
-        "$<${ge_c_cxx}:-march=x86-64-${GE_CPU_BASELINE};-ffp-contract=off>")
+        "$<${ge_v3_code}:-march=x86-64-${GE_CPU_BASELINE}>"
+        "$<${ge_baseline_code}:-march=x86-64>"
+        "$<${ge_c_cxx}:-ffp-contract=off>")
 elseif(GE_COMPILER_CLANG_CL)
     add_compile_options(
-        "$<${ge_c_cxx}:/clang:-march=x86-64-${GE_CPU_BASELINE};/clang:-ffp-contract=off>")
-else()  # MSVC compatibility build
+        "$<${ge_v3_code}:/clang:-march=x86-64-${GE_CPU_BASELINE}>"
+        "$<${ge_baseline_code}:/clang:-march=x86-64>"
+        "$<${ge_c_cxx}:/clang:-ffp-contract=off>")
+else()  # MSVC compatibility build; its default /arch is the SSE2 baseline
     if(GE_CPU_BASELINE STREQUAL "v3")
-        add_compile_options("$<${ge_c_cxx}:/arch:AVX2>")
+        add_compile_options("$<${ge_v3_code}:/arch:AVX2>")
     endif()
     add_compile_options("$<${ge_c_cxx}:/fp:precise>")
 endif()

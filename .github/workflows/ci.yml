@@ -53,6 +53,11 @@ jobs:
     env:
       # D10: the CPU-check tests run the base tests under Intel SDE (tests/build).
       GE_SDE_DIR: /opt/sde
+    # Inside a container GitHub runs steps with sh (dash on Ubuntu) unless told
+    # otherwise; the steps use bash syntax.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install base packages
         run: |
