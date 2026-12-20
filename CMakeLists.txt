@@ -7,10 +7,21 @@ project(GameEngine
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+# Assembly: the D11 fiber switch, the F1.6 per-fiber accessor fallback and the
+# vendored fcontext files. Enabled here because a language must be enabled in the
+# highest directory that uses it. Windows adds ASM_MASM with those tasks.
+if(NOT MSVC)
+    enable_language(ASM)
+endif()
+
 include(GEOptions)
 include(GEBuildConfigs)
 include(GECompilerSettings)
 include(GEModule)
+
+# After GECompilerSettings: the directory-scope codegen flags must reach the
+# dependencies (D1, R12).
+add_subdirectory(third_party)
 
 # Layers are added bottom-up so every dependency is defined before its users.
 add_subdirectory(engine)      # platform -> core -> resources -> systems -> gameplay

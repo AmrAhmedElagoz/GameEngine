@@ -1,0 +1,20 @@
+{
+  "_comment": "Pinned toolchain (decisions D2, D10, D14, D18, D25). Upgrade the LLVM version for both OSes in one PR, together with the PGO profiles (D22). CI installs exactly these versions and fails if the installed compiler reports a different one.",
+  "llvm": {
+    "version": "22.1.8",
+    "linux_apt_package_version": "1:22.1.8~++20260613092327+e80beda6e255-1~exp1~20260613092437.81",
+    "linux_apt_repository": "https://apt.llvm.org/jammy/ llvm-toolchain-jammy-22 main",
+    "windows_installer": "https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/LLVM-22.1.8-win64.exe"
+  },
+  "compatibility_compilers": {
+    "gcc_minimum": "12",
+    "msvc_minimum": "17.10"
+  },
+  "cmake_minimum": "3.28",
+  "cmake_ci": "3.31.0",
+  "python_minimum": "3.10",
+  "intel_sde": {
+    "version": null,
+    "_comment": "Pinned in F0.2 when the D10 CPU-check test is added; license accepted by the phase owner on 2026-12-20."
+  }
+}

@@ -181,6 +181,38 @@
   ],
   "testPresets": [
     {
+      "name": "linux-clang-debug",
+      "configurePreset": "linux-clang",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang-development",
+      "configurePreset": "linux-clang",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang-profile",
+      "configurePreset": "linux-clang",
+      "configuration": "Profile",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang-shipping",
+      "configurePreset": "linux-clang",
+      "configuration": "Shipping",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "linux-gcc-debug",
       "configurePreset": "linux-gcc",
       "configuration": "Debug",
@@ -189,9 +221,41 @@
       }
     },
     {
-      "name": "linux-clang-debug",
-      "configurePreset": "linux-clang",
+      "name": "linux-gcc-development",
+      "configurePreset": "linux-gcc",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-debug",
+      "configurePreset": "windows-clang-cl",
       "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-development",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-profile",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Profile",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-shipping",
+      "configurePreset": "windows-clang-cl",
+      "configuration": "Shipping",
       "output": {
         "outputOnFailure": true
       }
@@ -205,9 +269,9 @@
       }
     },
     {
-      "name": "windows-clang-cl-debug",
-      "configurePreset": "windows-clang-cl",
-      "configuration": "Debug",
+      "name": "windows-msvc-development",
+      "configurePreset": "windows-msvc",
+      "configuration": "Development",
       "output": {
         "outputOnFailure": true
       }

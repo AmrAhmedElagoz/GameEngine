@@ -69,3 +69,5 @@ Testing/
 
 KT*
 docs/
+# Dependencies fetched by scripts/deps.py (D1)
+third_party/_src/

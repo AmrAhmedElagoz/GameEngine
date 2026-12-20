@@ -1,0 +1,183 @@
+# Build and test on every push and pull request.
+#
+# ---------------------------------------------------------------------------
+# NOTE FOR JOHN (owner of F0.4 CI and F0.5 sanitizer jobs): this is a MINIMAL
+# workflow, written by stream A (Amr) on 2026-12-20 so every push builds and
+# runs the unit tests on both OSes from the first commit. It is yours to extend.
+# Still missing from F0.4/F0.5:
+#   - sanitizer jobs (ASan+UBSan, TSan) once the Clang sanitizer presets land
+#     in F0.2 / F0.5 (they pass locally today);
+#   - the shared-library entry (F0.3), unity + one non-unity entry (D25),
+#     Ubuntu 24.04 / 26.04 test runs, the cross-OS checksum and SDE jobs, the
+#     nightly v2 build, sccache and dependency caching, warnings as errors;
+#   - self-hosted reference runners (D17), which never run fork builds.
+# Toolchain versions come from cmake/toolchain.json; the job fails if the
+# installed compiler reports a different version (D2).
+# ---------------------------------------------------------------------------
+
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux ${{ matrix.compiler }} ${{ matrix.config }}
+    runs-on: ubuntu-24.04
+    # D2: Linux binaries are built in an Ubuntu 22.04 container with libstdc++ 12.
+    container: ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { compiler: clang, preset: linux-clang, config: Debug }
+          - { compiler: clang, preset: linux-clang, config: Development }
+          - { compiler: clang, preset: linux-clang, config: Profile }
+          - { compiler: clang, preset: linux-clang, config: Shipping }
+          - { compiler: gcc, preset: linux-gcc, config: Development }
+    steps:
+      - name: Install base packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl gnupg git xz-utils python3 ninja-build make \
+            libstdc++-12-dev gcc-12 g++-12
+          # D2: GCC 12 is the compatibility compiler and its libstdc++ is the one Clang uses.
+          update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
+          update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install CMake (pinned in cmake/toolchain.json)
+        run: |
+          v=$(python3 -c "import json; print(json.load(open('cmake/toolchain.json'))['cmake_ci'])")
+          curl -fsSL "https://github.com/Kitware/CMake/releases/download/v$v/cmake-$v-linux-x86_64.tar.gz" -o /tmp/cmake.tgz
+          mkdir -p /opt/cmake && tar -xzf /tmp/cmake.tgz -C /opt/cmake --strip-components=1
+          echo /opt/cmake/bin >> "$GITHUB_PATH"
+
+      - name: Install LLVM (pinned in cmake/toolchain.json)
+        if: matrix.compiler == 'clang'
+        run: |
+          v=$(python3 -c "import json; print(json.load(open('cmake/toolchain.json'))['llvm']['linux_apt_package_version'])")
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-22 main" \
+            > /etc/apt/sources.list.d/llvm.list
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            "clang-22=$v" "lld-22=$v" "llvm-22=$v" "libclang-rt-22-dev=$v"
+          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      - name: Check the toolchain against cmake/toolchain.json
+        run: |
+          python3 - <<'EOF'
+          import json, subprocess, sys
+          tc = json.load(open("cmake/toolchain.json"))
+          def first_line(cmd):
+              return subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines()[0]
+          checks = [("cmake", ["cmake", "--version"], tc["cmake_ci"])]
+          if "${{ matrix.compiler }}" == "clang":
+              checks.append(("clang", ["clang", "--version"], "version " + tc["llvm"]["version"]))
+          else:
+              checks.append(("gcc", ["gcc", "-dumpversion"], tc["compatibility_compilers"]["gcc_minimum"]))
+          ok = True
+          for name, cmd, want in checks:
+              got = first_line(cmd)
+              good = got.startswith(want) if name == "gcc" else want in got
+              print(f"{name}: {got} (want {want}) {'OK' if good else 'MISMATCH'}")
+              ok &= good
+          if "${{ matrix.compiler }}" == "clang":
+              # D2: Clang and GCC builds must use the same libstdc++ (GCC 12's).
+              v = subprocess.run(["clang", "-v"], capture_output=True, text=True).stderr
+              sel = [l for l in v.splitlines() if l.startswith("Selected GCC installation")]
+              good = bool(sel) and sel[0].rstrip("/").endswith("/12")
+              print(f"clang libstdc++: {sel[0] if sel else 'none'} (want GCC 12) {'OK' if good else 'MISMATCH'}")
+              ok &= good
+          sys.exit(0 if ok else 1)
+          EOF
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+
+      - name: Test
+        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
+
+  windows:
+    name: windows ${{ matrix.compiler }} ${{ matrix.config }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { compiler: clang-cl, preset: windows-clang-cl, config: Debug }
+          - { compiler: clang-cl, preset: windows-clang-cl, config: Development }
+          - { compiler: clang-cl, preset: windows-clang-cl, config: Shipping }
+          - { compiler: msvc, preset: windows-msvc, config: Development }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read the pinned LLVM version
+        id: llvm
+        shell: pwsh
+        run: |
+          $tc = Get-Content cmake/toolchain.json -Raw | ConvertFrom-Json
+          "version=$($tc.llvm.version)" >> $env:GITHUB_OUTPUT
+          "installer=$($tc.llvm.windows_installer)" >> $env:GITHUB_OUTPUT
+
+      - name: Cache LLVM
+        if: matrix.compiler == 'clang-cl'
+        id: llvm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\LLVM
+          key: llvm-${{ steps.llvm.outputs.version }}-win64
+
+      - name: Install LLVM (pinned in cmake/toolchain.json)
+        if: matrix.compiler == 'clang-cl' && steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "${{ steps.llvm.outputs.installer }}" -OutFile "$env:RUNNER_TEMP\llvm.exe"
+          Start-Process -Wait -FilePath "$env:RUNNER_TEMP\llvm.exe" -ArgumentList '/S', '/D=C:\LLVM'
+
+      - name: Set up the MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+
+      - name: Check the toolchain against cmake/toolchain.json
+        if: matrix.compiler == 'clang-cl'
+        shell: pwsh
+        run: |
+          $got = (& C:\LLVM\bin\clang-cl.exe --version | Select-Object -First 1)
+          Write-Host "clang-cl: $got (want ${{ steps.llvm.outputs.version }})"
+          if ($got -notmatch [regex]::Escape("version ${{ steps.llvm.outputs.version }}")) { exit 1 }
+
+      # The compiler is passed by full path so the pinned LLVM wins over any
+      # clang-cl that Visual Studio or the runner image puts on PATH.
+      - name: Configure
+        shell: pwsh
+        run: |
+          if ("${{ matrix.compiler }}" -eq "clang-cl") {
+            cmake --preset ${{ matrix.preset }} `
+              -DCMAKE_C_COMPILER=C:/LLVM/bin/clang-cl.exe `
+              -DCMAKE_CXX_COMPILER=C:/LLVM/bin/clang-cl.exe
+          } else {
+            cmake --preset ${{ matrix.preset }}
+          }
+
+      - name: Build
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+
+      - name: Test
+        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
