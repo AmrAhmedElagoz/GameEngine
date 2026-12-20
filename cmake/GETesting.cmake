@@ -44,6 +44,7 @@ function(ge_add_test name)
     target_link_libraries(${target} PRIVATE
         ge_test_main ge3p::doctest ge::build_settings ${deps} ${ARG_LIBS})
     set_target_properties(${target} PROPERTIES FOLDER "tests/unit")
+    ge_split_debug(${target})
 
     add_test(NAME unit.${name} COMMAND ${target})
     set_tests_properties(unit.${name} PROPERTIES LABELS "unit")

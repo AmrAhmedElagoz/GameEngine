@@ -14,6 +14,26 @@
 
 set(GE_LAYERS platform core resources systems gameplay tools)
 
+# ge_split_debug(<target>)
+#
+# D21: on Linux, Profile and Shipping binaries keep their DWARF in a separate
+# <binary>.debug file, linked back with a .gnu_debuglink section; the binary
+# keeps its symbol table (for profilers) and its build ID (D12). Debug and
+# Development already split at compile time (-gsplit-dwarf). Windows writes
+# PDBs, so this is a no-op there.
+function(ge_split_debug target)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_OBJCOPY)
+        return()
+    endif()
+    set(bin "$<TARGET_FILE:${target}>")
+    set(split "$<CONFIG:Profile,Shipping>")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "$<IF:${split},${CMAKE_OBJCOPY};--only-keep-debug;${bin};${bin}.debug,${CMAKE_COMMAND};-E;true>"
+        COMMAND "$<IF:${split},${CMAKE_OBJCOPY};--strip-debug;--add-gnu-debuglink=${bin}.debug;${bin},${CMAKE_COMMAND};-E;true>"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
+endfunction()
+
 function(_ge_layer_rank layer out_var)
     list(FIND GE_LAYERS "${layer}" rank)
     if(rank EQUAL -1)
@@ -87,7 +107,13 @@ function(ge_add_module name)
                 $<$<PLATFORM_ID:Windows>:GE_PLATFORM_WINDOWS=1>
                 $<$<PLATFORM_ID:Linux>:GE_PLATFORM_LINUX=1>)
         endif()
-        set_target_properties(${target} PROPERTIES FOLDER "engine/${ARG_LAYER}")
+        set_target_properties(${target} PROPERTIES
+            FOLDER "engine/${ARG_LAYER}"
+            UNITY_BUILD ${GE_UNITY_BUILD})          # D25
+        get_target_property(type ${target} TYPE)
+        if(type STREQUAL "SHARED_LIBRARY")
+            ge_split_debug(${target})
+        endif()
     else()
         add_library(${target} INTERFACE)
         target_include_directories(${target} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -113,4 +139,5 @@ function(ge_add_program name)
     add_executable(${name} ${sources})
     target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(${name} PRIVATE ${deps} ${ARG_LIBS} ge::build_settings)
+    ge_split_debug(${name})
 endfunction()

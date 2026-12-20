@@ -5,8 +5,6 @@
 # workflow, written by stream A (Amr) on 2026-12-20 so every push builds and
 # runs the unit tests on both OSes from the first commit. It is yours to extend.
 # Still missing from F0.4/F0.5:
-#   - sanitizer jobs (ASan+UBSan, TSan) once the Clang sanitizer presets land
-#     in F0.2 / F0.5 (they pass locally today);
 #   - the shared-library entry (F0.3), unity + one non-unity entry (D25),
 #     Ubuntu 24.04 / 26.04 test runs, the cross-OS checksum and SDE jobs, the
 #     nightly v2 build, sccache and dependency caching, warnings as errors;
@@ -34,7 +32,12 @@ jobs:
     name: linux ${{ matrix.compiler }} ${{ matrix.config }}
     runs-on: ubuntu-24.04
     # D2: Linux binaries are built in an Ubuntu 22.04 container with libstdc++ 12.
-    container: ubuntu:22.04
+    container:
+      image: ubuntu:22.04
+      # TSan re-executes itself with ASLR off through personality(), which
+      # Docker's default seccomp profile blocks; on kernels with 32-bit mmap
+      # randomization (ubuntu-24.04 runners) TSan then aborts at startup.
+      options: ${{ matrix.container_options }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +47,12 @@ jobs:
           - { compiler: clang, preset: linux-clang, config: Profile }
           - { compiler: clang, preset: linux-clang, config: Shipping }
           - { compiler: gcc, preset: linux-gcc, config: Development }
+          # F0.5: sanitizer builds (Clang presets, R10); allocator forced to system (D20).
+          - { compiler: clang, preset: linux-clang-asan, config: Debug }
+          - { compiler: clang, preset: linux-clang-tsan, config: Debug, container_options: "--security-opt seccomp=unconfined" }
+    env:
+      # D10: the CPU-check tests run the base tests under Intel SDE (tests/build).
+      GE_SDE_DIR: /opt/sde
     steps:
       - name: Install base packages
         run: |
@@ -75,6 +84,22 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             "clang-22=$v" "lld-22=$v" "llvm-22=$v" "libclang-rt-22-dev=$v"
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      - name: Cache Intel SDE
+        id: sde-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/sde
+          key: sde-${{ hashFiles('cmake/toolchain.json') }}-linux
+
+      - name: Install Intel SDE (pinned in cmake/toolchain.json)
+        if: steps.sde-cache.outputs.cache-hit != 'true'
+        run: |
+          read -r url sha <<< "$(python3 -c "import json; s=json.load(open('cmake/toolchain.json'))['intel_sde']; print(s['linux_kit'], s['linux_sha256'])")"
+          # Intel's mirror refuses curl's default User-Agent.
+          curl -fsSL -A "Mozilla/5.0" "$url" -o /tmp/sde.tar.xz
+          echo "$sha  /tmp/sde.tar.xz" | sha256sum -c -
+          mkdir -p /opt/sde && tar -xJf /tmp/sde.tar.xz -C /opt/sde --strip-components=1
 
       - name: Check the toolchain against cmake/toolchain.json
         run: |
@@ -124,6 +149,8 @@ jobs:
           - { compiler: clang-cl, preset: windows-clang-cl, config: Development }
           - { compiler: clang-cl, preset: windows-clang-cl, config: Shipping }
           - { compiler: msvc, preset: windows-msvc, config: Development }
+    env:
+      GE_SDE_DIR: C:\SDE
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -150,6 +177,28 @@ jobs:
           Invoke-WebRequest -Uri "${{ steps.llvm.outputs.installer }}" -OutFile "$env:RUNNER_TEMP\llvm.exe"
           Start-Process -Wait -FilePath "$env:RUNNER_TEMP\llvm.exe" -ArgumentList '/S', '/D=C:\LLVM'
 
+      - name: Cache Intel SDE
+        id: sde-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\SDE
+          key: sde-${{ hashFiles('cmake/toolchain.json') }}-windows
+
+      - name: Install Intel SDE (pinned in cmake/toolchain.json)
+        if: steps.sde-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $sde = (Get-Content cmake/toolchain.json -Raw | ConvertFrom-Json).intel_sde
+          $kit = "$env:RUNNER_TEMP\sde.tar.xz"
+          # Intel's mirror refuses the default User-Agent.
+          Invoke-WebRequest -Uri $sde.windows_kit -OutFile $kit -UserAgent "Mozilla/5.0"
+          $got = (Get-FileHash $kit -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $sde.windows_sha256) { throw "SDE kit hash mismatch: $got" }
+          7z x $kit -o"$env:RUNNER_TEMP" -y | Out-Null
+          7z x "$env:RUNNER_TEMP\sde.tar" -o"$env:RUNNER_TEMP\sde" -y | Out-Null
+          $root = Get-ChildItem "$env:RUNNER_TEMP\sde" -Directory | Select-Object -First 1
+          Move-Item $root.FullName C:\SDE
+
       - name: Set up the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
@@ -163,15 +212,18 @@ jobs:
           Write-Host "clang-cl: $got (want ${{ steps.llvm.outputs.version }})"
           if ($got -notmatch [regex]::Escape("version ${{ steps.llvm.outputs.version }}")) { exit 1 }
 
-      # The compiler is passed by full path so the pinned LLVM wins over any
-      # clang-cl that Visual Studio or the runner image puts on PATH.
+      # The compiler, linker and archiver are passed by full path so the pinned
+      # LLVM wins over any clang-cl that Visual Studio or the runner image puts on
+      # PATH. ThinLTO needs lld-link and llvm-lib, which index LLVM bitcode (D22).
       - name: Configure
         shell: pwsh
         run: |
           if ("${{ matrix.compiler }}" -eq "clang-cl") {
             cmake --preset ${{ matrix.preset }} `
               -DCMAKE_C_COMPILER=C:/LLVM/bin/clang-cl.exe `
-              -DCMAKE_CXX_COMPILER=C:/LLVM/bin/clang-cl.exe
+              -DCMAKE_CXX_COMPILER=C:/LLVM/bin/clang-cl.exe `
+              -DCMAKE_LINKER=C:/LLVM/bin/lld-link.exe `
+              -DCMAKE_AR=C:/LLVM/bin/llvm-lib.exe
           } else {
             cmake --preset ${{ matrix.preset }}
           }

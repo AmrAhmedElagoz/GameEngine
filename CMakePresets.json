@@ -77,24 +77,32 @@
       "inherits": "windows",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang-cl",
-        "CMAKE_CXX_COMPILER": "clang-cl"
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_LINKER": "lld-link",
+        "CMAKE_AR": "llvm-lib"
       }
     },
     {
-      "name": "linux-gcc-asan",
-      "displayName": "linux-gcc (ASan + UBSan)",
-      "inherits": "linux-gcc",
+      "name": "linux-clang-asan",
+      "displayName": "linux-clang (ASan + UBSan)",
+      "inherits": "linux-clang",
       "cacheVariables": {
         "GE_SANITIZERS": "address;undefined"
       }
     },
     {
-      "name": "linux-gcc-tsan",
-      "displayName": "linux-gcc (TSan)",
-      "inherits": "linux-gcc",
+      "name": "linux-clang-tsan",
+      "displayName": "linux-clang (TSan)",
+      "inherits": "linux-clang",
       "cacheVariables": {
         "GE_SANITIZERS": "thread"
       }
+    },
+    {
+      "name": "windows-clang-cl-xwin",
+      "displayName": "windows-clang-cl (cross from Linux, tests under Wine)",
+      "inherits": "linux",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/windows-clang-cl-xwin.cmake"
     }
   ],
   "buildPresets": [
@@ -176,6 +184,36 @@
     {
       "name": "windows-clang-cl-shipping",
       "configurePreset": "windows-clang-cl",
+      "configuration": "Shipping"
+    },
+    {
+      "name": "linux-clang-asan-debug",
+      "configurePreset": "linux-clang-asan",
+      "configuration": "Debug"
+    },
+    {
+      "name": "linux-clang-tsan-debug",
+      "configurePreset": "linux-clang-tsan",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-clang-cl-xwin-debug",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-clang-cl-xwin-development",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Development"
+    },
+    {
+      "name": "windows-clang-cl-xwin-profile",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Profile"
+    },
+    {
+      "name": "windows-clang-cl-xwin-shipping",
+      "configurePreset": "windows-clang-cl-xwin",
       "configuration": "Shipping"
     }
   ],
@@ -272,6 +310,65 @@
       "name": "windows-msvc-development",
       "configurePreset": "windows-msvc",
       "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang-asan-debug",
+      "configurePreset": "linux-clang-asan",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      }
+    },
+    {
+      "name": "linux-clang-tsan-debug",
+      "configurePreset": "linux-clang-tsan",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1"
+      }
+    },
+    {
+      "name": "windows-clang-cl-xwin-debug",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "exclude": {
+          "label": "unit"
+        }
+      }
+    },
+    {
+      "name": "windows-clang-cl-xwin-development",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-xwin-profile",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Profile",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-xwin-shipping",
+      "configurePreset": "windows-clang-cl-xwin",
+      "configuration": "Shipping",
       "output": {
         "outputOnFailure": true
       }

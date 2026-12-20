@@ -1,31 +1,124 @@
-# Compile settings, in three groups (phase 1 review fixes R12, R13):
+# Compile settings, in three groups (phase 1 review fixes R12, R13; F0.2):
 #
 #  1. Codegen flags, set at directory scope below, so every target added after
 #     this file is included gets them: engine modules, programs, tests and the
 #     vendored dependencies (D1: dependencies get the engine's codegen, and TSan
 #     reports false races on uninstrumented code). third_party/ must therefore be
-#     added after this file is included. F0.2 adds the CPU baseline,
-#     -ffp-contract=off, frame pointers and ThinLTO
-#     (CMAKE_INTERPROCEDURAL_OPTIMIZATION_<CONFIG>) here.
-#  2. Engine-only policy on ge_build_settings (warnings; F0.2 adds no exceptions,
-#     no RTTI), linked privately by every engine module and program. Dependencies
-#     keep their own warnings.
+#     added after this file is included.
+#  2. Engine-only policy on ge_build_settings (no exceptions, no RTTI, warnings),
+#     linked privately by every engine module, program and test. Dependencies
+#     keep their own warnings and their exceptions.
 #  3. Configuration macros on ge_build_config, linked PUBLIC by ge_base. GE_ASSERT
 #     and GE_LOG expand in public headers, so every target that includes them must
 #     see the same macros, or inline code differs between targets (ODR violation).
+
+include(CheckIPOSupported)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)   # modules may become shared libs (hot reload)
 
+# Which compiler driver: clang-cl takes MSVC-style flags but is Clang (D2).
+set(GE_COMPILER_CLANG_CL OFF)
+set(GE_COMPILER_MSVC OFF)
+set(GE_COMPILER_GNU_LIKE OFF)             # clang or gcc driver
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(GE_COMPILER_CLANG_CL ON)
+elseif(MSVC)
+    set(GE_COMPILER_MSVC ON)
+else()
+    set(GE_COMPILER_GNU_LIKE ON)
+endif()
+set(GE_LINUX OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(GE_LINUX ON)
+endif()
+
+# MSVC's default CMAKE_CXX_FLAGS carry /EHsc and /GR for every target. Engine
+# code turns both off (D4, group 2); dependencies get them back at directory
+# scope in third_party/CMakeLists.txt. Removing them here avoids "overriding
+# /EHs with /EHs-" warnings on every engine file.
+if(MSVC)
+    string(REGEX REPLACE "/EH[a-z]*" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    string(REGEX REPLACE "/GR( |$)" "\\1" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+endif()
+
 # --- 1. Codegen flags (directory scope) -------------------------------------
 
+set(ge_c_cxx "$<COMPILE_LANGUAGE:C,CXX>")
+
+# D10: CPU baseline and floating point. No fast-math; FMA only through explicit
+# intrinsics, never by contraction.
+if(GE_COMPILER_GNU_LIKE)
+    add_compile_options(
+        "$<${ge_c_cxx}:-march=x86-64-${GE_CPU_BASELINE};-ffp-contract=off>")
+elseif(GE_COMPILER_CLANG_CL)
+    add_compile_options(
+        "$<${ge_c_cxx}:/clang:-march=x86-64-${GE_CPU_BASELINE};/clang:-ffp-contract=off>")
+else()  # MSVC compatibility build
+    if(GE_CPU_BASELINE STREQUAL "v3")
+        add_compile_options("$<${ge_c_cxx}:/arch:AVX2>")
+    endif()
+    add_compile_options("$<${ge_c_cxx}:/fp:precise>")
+endif()
+
+# R11: frame pointers in every configuration, Shipping included, so Profile has
+# Shipping's codegen and stack sampling and crash unwinding stay reliable.
+# Windows x64 unwinds from .pdata and needs no flag.
+if(GE_COMPILER_GNU_LIKE)
+    add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
+endif()
+
+# D19: windows.h macros must not break ge::min / ge::max.
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
+# Sanitizers (F0.5). They reach the dependencies too.
 if(GE_SANITIZERS AND NOT MSVC)
     list(JOIN GE_SANITIZERS "," ge_san)
     add_compile_options(
-        "$<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=${ge_san};-fno-omit-frame-pointer>")
+        "$<${ge_c_cxx}:-fsanitize=${ge_san};-fno-omit-frame-pointer>")
     add_link_options(-fsanitize=${ge_san})
 endif()
+
+# D22: ThinLTO in Profile and Shipping only (ThinLTO on Clang and clang-cl; the
+# compatibility compilers use their own LTO there).
+check_ipo_supported(RESULT ge_ipo_ok OUTPUT ge_ipo_error LANGUAGES C CXX)
+if(ge_ipo_ok)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_PROFILE ON)
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_SHIPPING ON)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "GE: ThinLTO is required with Clang (D22) but not supported: ${ge_ipo_error}")
+else()
+    message(WARNING "GE: LTO not supported by this compiler, Profile and Shipping build without it")
+endif()
+
+if(GE_LINUX AND GE_COMPILER_GNU_LIKE)
+    # D2: lld with Clang. GCC (a compatibility build) keeps its default linker,
+    # because lld cannot read GCC's LTO objects.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        add_link_options(-fuse-ld=lld)
+    endif()
+    # D12, R6: crash traces are matched to binaries by build ID.
+    add_link_options(-Wl,--build-id=sha1)
+    # D2: executables of the static build need only glibc. Not in the shared
+    # build (one libstdc++ per .so would be wrong) or sanitizer builds.
+    if(NOT GE_SHARED_LIBS AND NOT GE_SANITIZERS)
+        add_link_options(
+            "$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-static-libstdc++;-static-libgcc>")
+    endif()
+    # D21: symbols in separate files. Debug and Development split the DWARF into
+    # .dwo files at compile time (fast links); Profile and Shipping are split
+    # after linking by ge_split_debug() (cmake/GEModule.cmake).
+    add_compile_options("$<$<AND:${ge_c_cxx},$<CONFIG:Debug,Development>>:-gsplit-dwarf>")
+endif()
+
+# D13: hidden visibility, so a missing export fails on Linux as it does on
+# Windows. Applies to every target type (policy CMP0063).
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 # --- 2. Engine-only policy -------------------------------------------------
 
@@ -36,10 +129,38 @@ target_compile_features(ge_build_settings INTERFACE cxx_std_${GE_CXX_STANDARD})
 
 if(MSVC)
     target_compile_options(ge_build_settings INTERFACE
-        /W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor /MP)
+        /W4 /permissive- /utf-8 /Zc:__cplusplus
+        # D4: no exceptions, no RTTI.
+        $<$<COMPILE_LANGUAGE:CXX>:/EHs-c-;/GR->)
+    # _HAS_STATIC_RTTI=0: MSVC's STL stops using typeid (std::function::target_type,
+    # std::any), so it compiles with RTTI really off.
+    target_compile_definitions(ge_build_settings INTERFACE _HAS_EXCEPTIONS=0 _HAS_STATIC_RTTI=0)
+    if(GE_COMPILER_CLANG_CL)
+        # clang-cl maps /GR- to -fno-rtti-data: no RTTI tables, but typeid and
+        # dynamic_cast still compile, as on MSVC. D4 wants them rejected, as on
+        # Linux, so clang-cl gets Clang's real -fno-rtti too.
+        target_compile_options(ge_build_settings INTERFACE $<$<COMPILE_LANGUAGE:CXX>:/clang:-fno-rtti>)
+    endif()
+    if(GE_COMPILER_MSVC)
+        # Standard-conforming preprocessor. MSVC only: clang-cl's preprocessor
+        # already conforms and warns that the flag is unused.
+        target_compile_options(ge_build_settings INTERFACE /Zc:preprocessor)
+        # MSVC only warns on a throw with exceptions off (C4530) and on typeid
+        # of a polymorphic type with RTTI off (C4541); make both errors, as they
+        # are on Clang. (MSVC ignores /MP under Ninja, so it is gone.)
+        target_compile_options(ge_build_settings INTERFACE /we4530 /we4541)
+    endif()
+    if(GE_WARNINGS_AS_ERRORS)
+        target_compile_options(ge_build_settings INTERFACE /WX)
+    endif()
 else()
     target_compile_options(ge_build_settings INTERFACE
-        -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion)
+        -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion
+        # D4: no exceptions, no RTTI.
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>)
+    if(GE_WARNINGS_AS_ERRORS)
+        target_compile_options(ge_build_settings INTERFACE -Werror)
+    endif()
 endif()
 
 # --- 3. Configuration macros (public on ge_base) ---------------------------
@@ -56,4 +177,7 @@ target_compile_definitions(ge_build_config INTERFACE
     # checks, so profiles measure what players run (phase 1 decision D21).
     $<$<CONFIG:Debug,Development>:GE_ENABLE_ASSERTS=1>
     # Profiling markers everywhere except Shipping.
-    $<$<NOT:$<CONFIG:Shipping>>:GE_ENABLE_PROFILING=1>)
+    $<$<NOT:$<CONFIG:Shipping>>:GE_ENABLE_PROFILING=1>
+    # D10: the baseline the CPU check verifies.
+    $<$<STREQUAL:${GE_CPU_BASELINE},v3>:GE_CPU_BASELINE_V3=1>
+    $<$<STREQUAL:${GE_CPU_BASELINE},v2>:GE_CPU_BASELINE_V2=1>)

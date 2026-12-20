@@ -13,6 +13,14 @@
 # fetched by scripts/deps.py into third_party/_src/ and get one wrapper file
 # each in third_party/cmake/ (F0.1, step 3).
 
+# MSVC: dependencies keep the compiler's default exceptions and RTTI. The root
+# removes /EHsc and /GR from CMAKE_CXX_FLAGS so engine code can turn both off
+# without override warnings (cmake/GECompilerSettings.cmake); they come back
+# here for everything below this directory.
+if(MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc;/GR>")
+endif()
+
 # --- doctest (D5): tests only --------------------------------------------------
 add_library(ge3p_doctest INTERFACE)
 add_library(ge3p::doctest ALIAS ge3p_doctest)
