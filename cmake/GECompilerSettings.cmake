@@ -192,6 +192,12 @@ if(MSVC)
         # what alignas(GE_CACHE_LINE) is for (F1.1): data written by different
         # threads kept on separate cache lines. clang-cl has no such warning.
         target_compile_options(ge_build_settings INTERFACE /wd4324)
+        # D25: drop unreferenced COMDATs (inline functions and template
+        # instantiations whose calls were all inlined) at compile time, as Clang
+        # and GCC do, instead of leaving them for the linker: smaller objects and
+        # faster links. Off by default on the command line. clang-cl already
+        # behaves this way.
+        target_compile_options(ge_build_settings INTERFACE /Zc:inline)
     endif()
     if(GE_WARNINGS_AS_ERRORS)
         target_compile_options(ge_build_settings INTERFACE /WX)
