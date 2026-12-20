@@ -1,0 +1,79 @@
+{
+  "_comment": "Pinned third-party dependencies (decision D1). Vendored entries are committed in third_party/<name>/ and every file is hashed. Fetched entries (SDL3, mimalloc, Tracy, {fmt}, cpptrace, libdwarf, zstd) are added by scripts/deps.py in task F0.1, step 3, with a hash over the extracted file tree (R19). Edit only through scripts/deps.py once it exists.",
+  "format": 1,
+  "dependencies": [
+    {
+      "name": "doctest",
+      "kind": "vendored",
+      "version": "v2.5.3",
+      "repo": "https://github.com/doctest/doctest",
+      "commit": "2d0a9359a60c51affe2a9bebb1be1dca47868151",
+      "spdx": "MIT",
+      "owner_module": "tests only",
+      "used_for": "unit test framework (D5)",
+      "files": {
+        "LICENSE.txt": "0fe0b331fa1513dcce8604ff1fa925f32d1cea17d8aeb1c2471fad40d291adc5",
+        "include/doctest/doctest.h": "cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421"
+      }
+    },
+    {
+      "name": "nanobench",
+      "kind": "vendored",
+      "version": "v4.7.0",
+      "repo": "https://github.com/martinus/nanobench",
+      "commit": "d01770493c9a1df6a3cd7134c6e753ae5b228c68",
+      "spdx": "MIT",
+      "owner_module": "benchmarks only",
+      "used_for": "micro-benchmarks (D16)",
+      "files": {
+        "LICENSE": "2d95503b8a8578c5dc2d2f6ec31fb7e523f74c752005951492210879dc5c6a4f",
+        "include/nanobench.h": "c43312e53217f6ab9ab272b65e22096a44774a9162145b5ad0e1981428982d74"
+      }
+    },
+    {
+      "name": "unordered_dense",
+      "kind": "vendored",
+      "version": "v5.4.0",
+      "repo": "https://github.com/martinus/unordered_dense",
+      "commit": "6d8ee70d02c1aed774c0070129ced6e71dfaccbd",
+      "spdx": "MIT",
+      "owner_module": "header-only, any module (D1)",
+      "used_for": "ge::HashMap backend (D6); since v5 it is two headers, unordered_dense.h and the stl.h it includes",
+      "files": {
+        "LICENSE": "4f5a62734899ec0ba85d3e8264a7ed1fcb4bcb8f0b4359c0afd627b6314ae599",
+        "include/ankerl/stl.h": "36a65ffb9bf5e03cbcae784f942b235a9c7136e08851380e637d1402a4e38685",
+        "include/ankerl/unordered_dense.h": "eb8165f88514c6a37a6cd92344b78ac70191f569c2d2d3c8efb788b919c9444d"
+      }
+    },
+    {
+      "name": "rapidhash",
+      "kind": "vendored",
+      "version": "rapidhash_v3",
+      "repo": "https://github.com/Nicoshev/rapidhash",
+      "commit": "bc4b4baa48a15ff52ff4725e1ccdcda62815221c",
+      "spdx": "MIT",
+      "owner_module": "header-only, any module (D1)",
+      "used_for": "ge::hash (D6); output is part of cooked data, never upgrade without a plan",
+      "files": {
+        "LICENSE": "66bd64605a9dd4830c15ecdbef51ad0af49e467958e543fcd712c330646e7bfd",
+        "include/rapidhash.h": "807874eeb23339eaa4b435fbadd33d46718c88e32f3eb67bab3eb965eecc626e"
+      }
+    },
+    {
+      "name": "boost_context",
+      "kind": "vendored",
+      "version": "boost-1.93.0",
+      "repo": "https://github.com/boostorg/context",
+      "commit": "ced46ff30bef5f347ab35a16eed5183dfa2db3a5",
+      "spdx": "BSL-1.0",
+      "owner_module": "ge_os (fallback fiber backend, D11); tests",
+      "used_for": "fcontext x86-64 System V assembly only; LICENSE_1_0.txt from boostorg/boost at boost-1.93.0 (7b29ce9925907d4aa7c464f17207b49dd1c02d76)",
+      "files": {
+        "LICENSE_1_0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "asm/jump_x86_64_sysv_elf_gas.S": "560c7fa5b5c4476999e50e54a6b14efaddb7c7f42a8de8165cd1336c71c93ef0",
+        "asm/make_x86_64_sysv_elf_gas.S": "822eb4db4451d54af7c1bf4f66c193c166d01264e12c3d67f8a89beaf7839738",
+        "asm/ontop_x86_64_sysv_elf_gas.S": "9f8d3ee83caf715cb2457f1612bfa852efda6966968007efe5e15d5f4517b2bc"
+      }
+    }
+  ]
+}
