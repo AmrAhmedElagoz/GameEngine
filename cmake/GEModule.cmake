@@ -105,7 +105,8 @@ endfunction()
 
 # ge_add_module(<name> LAYER <layer> [DEPS <modules>...] [PRIVATE_DEPS <modules>...]
 #               [LIBS <targets>...] [PRIVATE_LIBS <targets>...]
-#               [BASELINE_SOURCES <files>...] [EXCEPTION_SOURCES <files>...])
+#               [BASELINE_SOURCES <files>...] [EXCEPTION_SOURCES <files>...]
+#               [NO_LTO_SOURCES <files>...])
 #
 # Creates target ge_<name> with alias ge::<name>. DEPS name other engine modules;
 # LIBS name third-party targets. A module with no sources yet becomes an
@@ -117,8 +118,11 @@ endfunction()
 # EXCEPTION_SOURCES are compiled with exceptions on (target property GE_EXCEPTIONS)
 # in an object library ge_<name>_exceptions: the D4 noexcept wrappers around
 # third-party code that throws, such as cpptrace. Also keep them outside src/.
+# NO_LTO_SOURCES are compiled without LTO, in ge_<name>_nolto: functions that must
+# stay opaque to their callers even in ThinLTO builds, such as the out-of-line
+# per-fiber accessor (F1.6, R15). Also keep them outside src/.
 function(ge_add_module name)
-    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS;BASELINE_SOURCES;EXCEPTION_SOURCES" ${ARGN})
+    cmake_parse_arguments(ARG "" "LAYER" "DEPS;PRIVATE_DEPS;LIBS;PRIVATE_LIBS;BASELINE_SOURCES;EXCEPTION_SOURCES;NO_LTO_SOURCES" ${ARGN})
     if(NOT ARG_LAYER)
         message(FATAL_ERROR "ge_add_module(${name}): LAYER is required")
     endif()
@@ -137,7 +141,7 @@ function(ge_add_module name)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 
-    if(sources OR ARG_BASELINE_SOURCES OR ARG_EXCEPTION_SOURCES)
+    if(sources OR ARG_BASELINE_SOURCES OR ARG_EXCEPTION_SOURCES OR ARG_NO_LTO_SOURCES)
         file(GLOB_RECURSE headers CONFIGURE_DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
@@ -189,8 +193,15 @@ function(ge_add_module name)
                 "${pub_deps};${ARG_LIBS};${priv_deps};${ARG_PRIVATE_LIBS}"
                 GE_EXCEPTIONS ON)                       # D4: exceptions on, RTTI still off
         endif()
+        if(ARG_NO_LTO_SOURCES)
+            _ge_add_object_part(${target} nolto "${ARG_NO_LTO_SOURCES}" "${ARG_LAYER}"
+                "${pub_deps};${ARG_LIBS};${priv_deps};${ARG_PRIVATE_LIBS}"
+                INTERPROCEDURAL_OPTIMIZATION OFF        # native code: callers never
+                INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF  # see inside these functions
+                INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF)
+        endif()
         # The parts are compiled as part of the module: they export with its macro.
-        foreach(part IN ITEMS ${target}_baseline ${target}_exceptions)
+        foreach(part IN ITEMS ${target}_baseline ${target}_exceptions ${target}_nolto)
             if(TARGET ${part})
                 target_include_directories(${part} PRIVATE "${api_dir}")
                 target_compile_definitions(${part} PRIVATE ${own_api_define})

@@ -219,3 +219,66 @@ if(GE_SYMBOL_TOOL)
 else()
     message(STATUS "GE: no symbol tool (llvm-nm, nm or dumpbin) found, build.utility_inlined is skipped")
 endif()
+
+# --- F1.6, R15: a tag lookup on the inline accessor path contains no call --------
+# Disassembles ge_test_tag_lookup (tests/unit/base/fiber_context_test.cpp). On
+# Linux in the linked ge_test_base, every configuration (ThinLTO included). On
+# clang-cl in the objects, Debug and Development (Windows executables carry no
+# symbol table; Profile and Shipping objects are bitcode). Not on the call path
+# (MSVC, shared builds), which calls by design, nor in sanitizer builds, whose
+# instrumentation adds calls (__ubsan_handle_*, __tsan_*).
+if(NOT GE_FIBER_CONTEXT_ACCESS STREQUAL "call" AND NOT GE_SANITIZERS AND TARGET ge_test_base)
+    find_program(GE_LLVM_OBJDUMP NAMES llvm-objdump-22 llvm-objdump HINTS "${compiler_dir}" /usr/lib/llvm-22/bin)
+    set(objdump_tool "${GE_LLVM_OBJDUMP}")
+    if(NOT objdump_tool)
+        set(objdump_tool "${CMAKE_OBJDUMP}")
+    endif()
+    if(GE_FIBER_CONTEXT_ACCESS STREQUAL "sysv" AND objdump_tool)
+        add_test(NAME build.fiber_context_no_call
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_no_call.py
+                --objdump ${objdump_tool} --symbol ge_test_tag_lookup --expect "%fs"
+                $<TARGET_FILE:ge_test_base>)
+        set_tests_properties(build.fiber_context_no_call PROPERTIES LABELS "build")
+    elseif(GE_FIBER_CONTEXT_ACCESS STREQUAL "win64" AND GE_LLVM_OBJDUMP)
+        add_test(NAME build.fiber_context_no_call
+            CONFIGURATIONS Debug Development
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_no_call.py
+                --objdump ${GE_LLVM_OBJDUMP} --symbol ge_test_tag_lookup --expect "%gs:0x58"
+                $<TARGET_OBJECTS:ge_test_base>
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(build.fiber_context_no_call PROPERTIES LABELS "build")
+    endif()
+endif()
+
+# --- F1.6, R15: the out-of-line accessor stays out of sight of its callers ------
+# ge_fiber_context_get / _set are safe only while compiled without LTO and never
+# inlined (NO_LTO_SOURCES). Every build: the nolto objects must be native code.
+# Linux: the probe ge_test_out_of_line_read must call the function in the linked
+# ge_test_base, every configuration; clang-cl: in the objects, Debug and
+# Development. MSVC: the objects only (no objdump).
+if(TARGET ge_base_nolto AND TARGET ge_test_base)
+    if(NOT GE_LLVM_OBJDUMP)
+        find_program(GE_LLVM_OBJDUMP NAMES llvm-objdump-22 llvm-objdump HINTS "${compiler_dir}" /usr/lib/llvm-22/bin)
+    endif()
+    set(opaque_args --nolto-objects $<TARGET_OBJECTS:ge_base_nolto>)
+    set(opaque_configs "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (GE_LLVM_OBJDUMP OR CMAKE_OBJDUMP))
+        set(tool "${GE_LLVM_OBJDUMP}")
+        if(NOT tool)
+            set(tool "${CMAKE_OBJDUMP}")
+        endif()
+        list(APPEND opaque_args --objdump ${tool} --binary $<TARGET_FILE:ge_test_base>)
+    elseif(GE_COMPILER_CLANG_CL AND GE_LLVM_OBJDUMP)
+        # The object check for the call needs native objects: Debug, Development.
+        add_test(NAME build.fiber_context_call_opaque_objects
+            CONFIGURATIONS Debug Development
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_opaque_call.py
+                ${opaque_args} --objdump ${GE_LLVM_OBJDUMP} --binary $<TARGET_OBJECTS:ge_test_base>
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(build.fiber_context_call_opaque_objects PROPERTIES LABELS "build")
+    endif()
+    add_test(NAME build.fiber_context_call_opaque
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_opaque_call.py ${opaque_args}
+        COMMAND_EXPAND_LISTS)
+    set_tests_properties(build.fiber_context_call_opaque PROPERTIES LABELS "build")
+endif()

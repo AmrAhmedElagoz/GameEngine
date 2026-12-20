@@ -42,9 +42,11 @@ def main():
     a = ap.parse_args()
     base = pathlib.Path(a.base_dir)
 
-    headers = sorted((base / "include").rglob("*.h"))
-    for header in headers:
-        rel = header.relative_to(base / "include").as_posix()
+    # Public headers: include/ and the per-ABI accessor headers (abi/*/include/).
+    roots = [base / "include"] + sorted((base / "abi").glob("*/include"))
+    headers = [(root, h) for root in roots for h in sorted(root.rglob("*.h"))]
+    for root, header in headers:
+        rel = header.relative_to(root).as_posix()
         allowed = ALLOWED_SYSTEM | OPT_IN.get(rel, set())
         for kind, name in INCLUDE.findall(strip_comments(header.read_text(encoding="utf-8"))):
             if kind == "<" and name not in allowed:

@@ -34,7 +34,28 @@ ge_add_module(base
     LAYER core
     LIBS ${base_libs}
     PRIVATE_LIBS ${base_private_libs}
-    BASELINE_SOURCES baseline/cpu_check.cpp)
+    BASELINE_SOURCES baseline/cpu_check.cpp
+    NO_LTO_SOURCES nolto/FiberContextCalls.cpp)
+
+# F1.6, R15: the per-fiber context accessors. CMake picks one of three versions
+# of ge/base/detail/FiberContextAccess.h, so C++ needs no ABI macro:
+#   sysv   inline asm, initial-exec TLS: static Clang/GCC builds on Linux
+#   win64  inline asm, _tls_index + SECREL32: static clang-cl builds
+#   call   ge_fiber_context_get/_set: MSVC (no x64 inline asm), shared builds
+#          (a DLL cannot export a thread_local; each DLL has its own TLS index)
+if(GE_SHARED_LIBS OR GE_COMPILER_MSVC)
+    set(GE_FIBER_CONTEXT_ACCESS call)
+elseif(WIN32)
+    set(GE_FIBER_CONTEXT_ACCESS win64)
+else()
+    set(GE_FIBER_CONTEXT_ACCESS sysv)
+endif()
+set(GE_FIBER_CONTEXT_ACCESS ${GE_FIBER_CONTEXT_ACCESS} CACHE INTERNAL "per-fiber context accessor (F1.6)")
+target_include_directories(ge_base PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/abi/${GE_FIBER_CONTEXT_ACCESS}/include")
+# The object parts compile ge_base's sources but do not link it.
+target_include_directories(ge_base_nolto PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/abi/${GE_FIBER_CONTEXT_ACCESS}/include")
 if(GE_SHARED_LIBS)
     target_compile_definitions(ge_base
         PRIVATE FMT_LIB_EXPORT TRACY_EXPORTS
