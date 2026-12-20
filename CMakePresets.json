@@ -83,6 +83,14 @@
       }
     },
     {
+      "name": "windows-clang-cl-shared",
+      "displayName": "windows-clang-cl (shared libraries, D13)",
+      "inherits": "windows-clang-cl",
+      "cacheVariables": {
+        "GE_SHARED_LIBS": "ON"
+      }
+    },
+    {
       "name": "linux-clang-asan",
       "displayName": "linux-clang (ASan + UBSan)",
       "inherits": "linux-clang",
@@ -99,10 +107,26 @@
       }
     },
     {
+      "name": "linux-clang-shared",
+      "displayName": "linux-clang (shared libraries, D13)",
+      "inherits": "linux-clang",
+      "cacheVariables": {
+        "GE_SHARED_LIBS": "ON"
+      }
+    },
+    {
       "name": "windows-clang-cl-xwin",
       "displayName": "windows-clang-cl (cross from Linux, tests under Wine)",
       "inherits": "linux",
       "toolchainFile": "${sourceDir}/cmake/toolchains/windows-clang-cl-xwin.cmake"
+    },
+    {
+      "name": "windows-clang-cl-xwin-shared",
+      "displayName": "windows-clang-cl (cross from Linux, shared libraries, D13)",
+      "inherits": "windows-clang-cl-xwin",
+      "cacheVariables": {
+        "GE_SHARED_LIBS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -187,6 +211,16 @@
       "configuration": "Shipping"
     },
     {
+      "name": "windows-clang-cl-shared-debug",
+      "configurePreset": "windows-clang-cl-shared",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-clang-cl-shared-development",
+      "configurePreset": "windows-clang-cl-shared",
+      "configuration": "Development"
+    },
+    {
       "name": "linux-clang-asan-debug",
       "configurePreset": "linux-clang-asan",
       "configuration": "Debug"
@@ -195,6 +229,16 @@
       "name": "linux-clang-tsan-debug",
       "configurePreset": "linux-clang-tsan",
       "configuration": "Debug"
+    },
+    {
+      "name": "linux-clang-shared-debug",
+      "configurePreset": "linux-clang-shared",
+      "configuration": "Debug"
+    },
+    {
+      "name": "linux-clang-shared-development",
+      "configurePreset": "linux-clang-shared",
+      "configuration": "Development"
     },
     {
       "name": "windows-clang-cl-xwin-debug",
@@ -215,6 +259,11 @@
       "name": "windows-clang-cl-xwin-shipping",
       "configurePreset": "windows-clang-cl-xwin",
       "configuration": "Shipping"
+    },
+    {
+      "name": "windows-clang-cl-xwin-shared-development",
+      "configurePreset": "windows-clang-cl-xwin-shared",
+      "configuration": "Development"
     }
   ],
   "testPresets": [
@@ -299,6 +348,22 @@
       }
     },
     {
+      "name": "windows-clang-cl-shared-debug",
+      "configurePreset": "windows-clang-cl-shared",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-shared-development",
+      "configurePreset": "windows-clang-cl-shared",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "windows-msvc-debug",
       "configurePreset": "windows-msvc",
       "configuration": "Debug",
@@ -337,6 +402,22 @@
       }
     },
     {
+      "name": "linux-clang-shared-debug",
+      "configurePreset": "linux-clang-shared",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-clang-shared-development",
+      "configurePreset": "linux-clang-shared",
+      "configuration": "Development",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "windows-clang-cl-xwin-debug",
       "configurePreset": "windows-clang-cl-xwin",
       "configuration": "Debug",
@@ -369,6 +450,14 @@
       "name": "windows-clang-cl-xwin-shipping",
       "configurePreset": "windows-clang-cl-xwin",
       "configuration": "Shipping",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-clang-cl-xwin-shared-development",
+      "configurePreset": "windows-clang-cl-xwin-shared",
+      "configuration": "Development",
       "output": {
         "outputOnFailure": true
       }

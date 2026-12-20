@@ -134,6 +134,20 @@ set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
+# D13: the shared build (GE_SHARED_LIBS, a development build). Everything is
+# position-independent, because static dependencies end up inside a module's
+# .so/.dll. Every binary goes to one folder (bin/<config>), so Windows finds the
+# DLLs next to the executables without PATH changes. On Linux a shared library
+# with an unresolved symbol fails to link, as a DLL does on Windows (not with
+# sanitizers, whose runtime lives in the executable).
+if(GE_SHARED_LIBS)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    if(GE_LINUX AND NOT GE_SANITIZERS)
+        add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,SHARED_LIBRARY>:-Wl,--no-undefined>")
+    endif()
+endif()
+
 # --- 2. Engine-only policy -------------------------------------------------
 
 add_library(ge_build_settings INTERFACE)
@@ -206,4 +220,7 @@ target_compile_definitions(ge_build_config INTERFACE
     $<$<NOT:$<CONFIG:Shipping>>:GE_ENABLE_PROFILING=1>
     # D10: the baseline the CPU check verifies.
     $<$<STREQUAL:${GE_CPU_BASELINE},v3>:GE_CPU_BASELINE_V3=1>
-    $<$<STREQUAL:${GE_CPU_BASELINE},v2>:GE_CPU_BASELINE_V2=1>)
+    $<$<STREQUAL:${GE_CPU_BASELINE},v2>:GE_CPU_BASELINE_V2=1>
+    # D20, R16: the global operator new/delete go to the engine heap
+    # (ge_new_delete); not in sanitizer builds.
+    $<$<BOOL:${GE_REPLACE_NEW_DELETE}>:GE_REPLACE_NEW_DELETE=1>)

@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   linux:
-    name: linux ${{ matrix.compiler }} ${{ matrix.config }}
+    name: linux ${{ matrix.preset }} ${{ matrix.config }}
     runs-on: ubuntu-24.04
     # D2: Linux binaries are built in an Ubuntu 22.04 container with libstdc++ 12.
     container:
@@ -50,6 +50,8 @@ jobs:
           # F0.5: sanitizer builds (Clang presets, R10); allocator forced to system (D20).
           - { compiler: clang, preset: linux-clang-asan, config: Debug }
           - { compiler: clang, preset: linux-clang-tsan, config: Debug, container_options: "--security-opt seccomp=unconfined" }
+          # F0.3 / D13: the shared-library build (one copy of each library, R16).
+          - { compiler: clang, preset: linux-clang-shared, config: Development }
     env:
       # D10: the CPU-check tests run the base tests under Intel SDE (tests/build).
       GE_SDE_DIR: /opt/sde
@@ -163,7 +165,7 @@ jobs:
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
 
   windows:
-    name: windows ${{ matrix.compiler }} ${{ matrix.config }}
+    name: windows ${{ matrix.preset }} ${{ matrix.config }}
     runs-on: windows-2022
     strategy:
       fail-fast: false
@@ -173,6 +175,8 @@ jobs:
           - { compiler: clang-cl, preset: windows-clang-cl, config: Development }
           - { compiler: clang-cl, preset: windows-clang-cl, config: Shipping }
           - { compiler: msvc, preset: windows-msvc, config: Development }
+          # F0.3 / D13: the shared build links and runs the unit tests on Windows.
+          - { compiler: clang-cl, preset: windows-clang-cl-shared, config: Development }
     env:
       GE_SDE_DIR: C:\SDE
     steps:

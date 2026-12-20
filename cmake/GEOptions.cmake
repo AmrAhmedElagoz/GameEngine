@@ -40,9 +40,19 @@ if(GE_SANITIZERS AND NOT GE_ALLOCATOR STREQUAL "system")
     message(STATUS "GE: GE_SANITIZERS is set, so GE_ALLOCATOR is forced to 'system' (D20)")
     set(GE_ALLOCATOR "system" CACHE STRING "General allocator backend (mimalloc or system)" FORCE)
 endif()
+# D20, R16: the global operator new/delete are replaced (the ge_new_delete OBJECT
+# library, F0.3) and go to the engine heap, except with the system allocator,
+# which only the sanitizer builds use: there the sanitizers' own operator new
+# must see every allocation.
+if(GE_ALLOCATOR STREQUAL "mimalloc")
+    set(GE_REPLACE_NEW_DELETE ON)
+else()
+    set(GE_REPLACE_NEW_DELETE OFF)
+endif()
 
-# D13: build the engine modules as shared libraries (development builds, hot
-# reload). Implemented by F0.3.
+# D13: build the engine modules as shared libraries (a development build, for
+# phase 3 hot reload). Static by default: shipping builds keep cross-module
+# inlining and LTO. See cmake/GEModule.cmake (export macros, ge_new_delete).
 option(GE_SHARED_LIBS "Build engine modules as shared libraries" OFF)
 
 # D11: fiber backend. 'own' is the engine's assembly switch; the others are the

@@ -23,6 +23,8 @@
 
 #include <xmmintrin.h>  // _mm_getcsr / _mm_setcsr: SSE, part of the x86-64 baseline
 
+#include "ge/base/api.h"  // GE_BASE_API (generated, D13)
+
 #if defined(_MSC_VER)
 #    include <intrin.h>
 #else
@@ -140,6 +142,12 @@ void report(const Message& message)
 
 volatile int g_passed = 0;
 
+// D10: flush-to-zero and denormals-are-zero for the calling thread.
+void apply_float_mode()
+{
+    _mm_setcsr(_mm_getcsr() | 0x8040u);
+}
+
 void run_cpu_check()
 {
     std::uint32_t r[4];
@@ -200,7 +208,7 @@ void run_cpu_check()
 
     // D10: flush-to-zero and denormals-are-zero on the main thread. Engine threads
     // and fibers set them when they start (thread start hook, D11).
-    _mm_setcsr(_mm_getcsr() | 0x8040u);
+    apply_float_mode();
     g_passed = 1;
 }
 
@@ -221,8 +229,20 @@ __attribute__((constructor(101))) void cpu_check_constructor()
 }  // namespace
 
 // Referenced by ge_base's link options so the linker always keeps this object.
-// Tests call it to confirm the check ran before main().
-extern "C" int ge_cpu_check_passed()
+// Tests call it to confirm the check ran before main(). Exported: in the shared
+// build the executable's --undefined / /INCLUDE must resolve against ge_base's
+// .so/.dll, which also keeps that library loaded.
+extern "C" GE_BASE_API int ge_cpu_check_passed()
 {
     return g_passed;
+}
+
+// Turns FTZ/DAZ on for the calling thread. Needed again by executables of the
+// Windows shared build: there this check runs in ge_base.dll's initializers,
+// and the loader then restores the main thread's initial register state
+// (MXCSR included) before the executable starts, undoing apply_float_mode().
+// See exe_init/float_mode.cpp.
+extern "C" GE_BASE_API void ge_cpu_check_apply_float_mode()
+{
+    apply_float_mode();
 }

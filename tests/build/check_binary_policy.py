@@ -6,8 +6,10 @@ Run by the ctest "build.binary_policy" for every configuration:
   D21     Profile/Shipping: DWARF split into <binary>.debug, linked back with
           .gnu_debuglink; the binary itself has no .debug_info
   D2      static build: no dynamic libstdc++ / libgcc_s
-  D10     the CPU-check object in libge_base.a is native code (no LTO bitcode)
-          and contains no VEX (AVX) or BMI/LZCNT/MOVBE instructions
+  D10     ge_base keeps the CPU-check object (a member of libge_base.a, or an
+          exported symbol of libge_base.so in the shared build); the object is
+          native code (no LTO bitcode) with no VEX (AVX) or BMI/LZCNT/MOVBE
+          instructions
   D22     Profile/Shipping with Clang: engine objects are LLVM bitcode (ThinLTO);
           Debug/Development: native objects
   R14     the mimalloc library defines no malloc/free/operator new (it must
@@ -20,7 +22,6 @@ import pathlib
 import re
 import subprocess
 import sys
-import tempfile
 
 BITCODE_MAGIC = b"BC\xc0\xde"
 # Instructions the D10 check must never contain: any VEX/EVEX-encoded mnemonic
@@ -70,7 +71,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--config", required=True)
     ap.add_argument("--binary", required=True)
-    ap.add_argument("--base-lib", required=True)
+    ap.add_argument("--base-lib", required=True, help="libge_base.a, or libge_base.so in the shared build")
+    ap.add_argument("--cpu-check-obj", required=True, help="the cpu_check object of ge_base_baseline")
     ap.add_argument("--test-main-lib", required=True)
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--readelf", required=True)
@@ -102,25 +104,31 @@ def main():
         check(not any(n.startswith(("libstdc++", "libgcc_s")) for n in needed),
               f"D2: no dynamic libstdc++/libgcc_s (needs: {', '.join(needed)})")
 
-    members = dict(archive_members(a.base_lib))
-    cpu = [n for n in members if n.startswith("cpu_check")]
-    check(len(cpu) == 1, "D10: libge_base contains the cpu_check object")
-    if cpu:
-        body = members[cpu[0]]
-        check(not body.startswith(BITCODE_MAGIC), "D10: cpu_check object is native code, not LTO bitcode")
-        with tempfile.TemporaryDirectory() as tmp:
-            obj = pathlib.Path(tmp) / "cpu_check.o"
-            obj.write_bytes(body)
-            asm = run([a.objdump, "-d", "--no-show-raw-insn", str(obj)])
-        bad = set()
-        for line in asm.splitlines():
-            parts = line.split("\t")
-            if len(parts) >= 2 and re.match(r"^\s*[0-9a-f]+:$", parts[0]):
-                mnemonic = parts[1].split()[0] if parts[1].split() else ""
-                if mnemonic.startswith("v") or mnemonic in FORBIDDEN_V3:
-                    bad.add(mnemonic)
-        check(asm.strip() != "", "D10: cpu_check object disassembles")
-        check(not bad, f"D10: cpu_check uses only baseline x86-64 instructions {sorted(bad) or ''}")
+    base = pathlib.Path(a.base_lib)
+    if base.read_bytes()[:8] == b"!<arch>\n":
+        members = dict(archive_members(base))
+        cpu = [n for n in members if n.startswith("cpu_check")]
+        check(len(cpu) == 1, "D10: libge_base.a contains the cpu_check object")
+        if cpu:
+            check(members[cpu[0]] == pathlib.Path(a.cpu_check_obj).read_bytes(),
+                  "D10: that member is the checked cpu_check object")
+    else:
+        dynsym = run([a.readelf, "--dyn-syms", "-W", str(base)])
+        check(re.search(r"GLOBAL\s+DEFAULT\s+\d+\s+ge_cpu_check_passed$", dynsym, re.M) is not None,
+              f"D10: {base.name} exports ge_cpu_check_passed (the executables' anchor)")
+
+    body = pathlib.Path(a.cpu_check_obj).read_bytes()
+    check(not body.startswith(BITCODE_MAGIC), "D10: cpu_check object is native code, not LTO bitcode")
+    asm = run([a.objdump, "-d", "--no-show-raw-insn", a.cpu_check_obj])
+    bad = set()
+    for line in asm.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and re.match(r"^\s*[0-9a-f]+:$", parts[0]):
+            mnemonic = parts[1].split()[0] if parts[1].split() else ""
+            if mnemonic.startswith("v") or mnemonic in FORBIDDEN_V3:
+                bad.add(mnemonic)
+    check(asm.strip() != "", "D10: cpu_check object disassembles")
+    check(not bad, f"D10: cpu_check uses only baseline x86-64 instructions {sorted(bad) or ''}")
 
     if a.clang:
         test_main = list(archive_members(a.test_main_lib))

@@ -69,6 +69,10 @@ endif()
 # the engine's codegen flags but keep their own warnings. Each one is linked into
 # exactly one engine module (D1): {fmt}, Tracy, mimalloc -> ge_base;
 # SDL3, cpptrace (+ libdwarf) -> ge_os.
+# In the shared build (D13) every library stays static inside its owner's
+# .so/.dll, so a process holds exactly one copy of each
+# (tests/build/check_shared_build.py). {fmt} and Tracy are then compiled with
+# their export defines, and ge_base re-exports them (engine/core/base/CMakeLists.txt).
 # ==============================================================================
 include(cmake/GEDeps.cmake)
 
@@ -91,6 +95,9 @@ add_subdirectory("${fmt_dir}" fmt EXCLUDE_FROM_ALL SYSTEM)
 # D3: no exceptions (errors go to fmt's assert handler), no locale. Public, so
 # every file that includes fmt sees the same configuration.
 target_compile_definitions(fmt PUBLIC FMT_EXCEPTIONS=0 FMT_USE_LOCALE=0)
+if(GE_SHARED_LIBS)
+    target_compile_definitions(fmt PRIVATE FMT_LIB_EXPORT)   # exported by ge_base
+endif()
 add_library(ge3p::fmt ALIAS fmt)
 
 # --- mimalloc (D20) -------------------------------------------------------------
@@ -104,6 +111,22 @@ ge_dep_set(MI_BUILD_OBJECT OFF)
 ge_dep_set(MI_BUILD_TESTS OFF)
 ge_dep_set(MI_NO_OPT_ARCH ON)     # D10: no -march=haswell of its own; it gets the engine's
 add_subdirectory("${mimalloc_dir}" mimalloc EXCLUDE_FROM_ALL SYSTEM)
+# D10 (the fallback F0.2 names): mimalloc initializes itself before any engine
+# code can check the CPU. On Windows from a TLS callback (.CRT$XLB) and a
+# .CRT$XIB initializer, both before the CPU check's init_seg(compiler); on Linux
+# with constructor(101), the CPU check's own priority, so link order decides
+# (GCC's LTO put mimalloc first). Its startup must therefore run on any x86-64
+# CPU: mimalloc is compiled for baseline x86-64. With Clang it stays in ThinLTO:
+# Clang inlines only into callers with a superset of the callee's CPU features,
+# so mi_malloc can still be inlined into the engine's v3 heap functions, never
+# the reverse. GCC and MSVC (compatibility builds) keep it out of LTO.
+set_target_properties(mimalloc-static PROPERTIES GE_CPU_BASELINE_CODE ON)
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    set_target_properties(mimalloc-static PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION OFF
+        INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF
+        INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF)
+endif()
 add_library(ge3p::mimalloc ALIAS mimalloc-static)
 
 # --- Tracy (F1.5, R17) -----------------------------------------------------------
@@ -124,6 +147,9 @@ ge_dep_set(TRACY_MANUAL_LIFETIME ON)        # R17: started at its point in the s
 ge_dep_set(TRACY_NO_CRASH_HANDLER ON)       # the engine's crash handler owns signals (D23)
 add_subdirectory("${tracy_dir}" tracy EXCLUDE_FROM_ALL SYSTEM)
 target_compile_definitions(TracyClient PUBLIC $<$<NOT:$<CONFIG:Shipping>>:TRACY_ENABLE>)
+if(GE_SHARED_LIBS)
+    target_compile_definitions(TracyClient PRIVATE TRACY_EXPORTS)   # exported by ge_base
+endif()
 add_library(ge3p::tracy ALIAS TracyClient)
 
 # --- SDL3 (platform layer, F5) ----------------------------------------------------

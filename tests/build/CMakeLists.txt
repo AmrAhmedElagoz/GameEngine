@@ -29,6 +29,31 @@ set_tests_properties(build.no_rtti PROPERTIES
     PASS_REGULAR_EXPRESSION "-fno-rtti|-frtti|C4541"
     FAIL_REGULAR_EXPRESSION "Linking CXX executable")
 
+# --- D13: a function a shared library does not export cannot be linked --------
+# Hidden visibility makes Linux behave like a Windows DLL, so a missing GE_*_API
+# fails on both OSes. The library is shared in every build, so this is checked
+# in the static build too. The test passes only on the linker's own error.
+add_library(ge_test_export_lib SHARED EXCLUDE_FROM_ALL missing_export/lib.cpp)
+generate_export_header(ge_test_export_lib
+    BASE_NAME GE_TEST_EXPORT
+    EXPORT_MACRO_NAME GE_TEST_EXPORT_API
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/generated/include/ge_test_export/api.h")
+target_include_directories(ge_test_export_lib PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+target_link_libraries(ge_test_export_lib PRIVATE ge::build_settings)
+add_executable(ge_expect_fail_missing_export EXCLUDE_FROM_ALL missing_export/main.cpp)
+target_link_libraries(ge_expect_fail_missing_export PRIVATE ge_test_export_lib ge::build_settings)
+set_target_properties(ge_test_export_lib ge_expect_fail_missing_export PROPERTIES FOLDER "tests/build")
+
+add_test(NAME build.missing_export
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_missing_export)
+set_tests_properties(build.missing_export PROPERTIES
+    LABELS "build"
+    # lld / lld-link: "undefined symbol: ge_test_hidden_fn"; GNU ld: "undefined
+    # reference to `ge_test_hidden_fn'"; MSVC link: "unresolved external symbol
+    # ge_test_hidden_fn". The exported function must not be reported.
+    PASS_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_hidden_fn"
+    FAIL_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_exported_fn")
+
 # --- D10: the CPU check under Intel SDE -----------------------------------------
 # Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no
 # AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code
@@ -64,15 +89,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(GE_SHARED_LIBS OR GE_SANITIZERS)
         set(static_libstdcxx 0)
     endif()
+    # llvm-nm reads ThinLTO bitcode; GNU nm cannot without the LTO plugin.
+    find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${CMAKE_CXX_COMPILER}/..")
+    set(nm_tool "${CMAKE_NM}")
+    if(GE_LLVM_NM)
+        set(nm_tool "${GE_LLVM_NM}")
+    endif()
     set(mimalloc_args "")
     if(GE_ALLOCATOR STREQUAL "mimalloc")
         # Only then is mimalloc linked (and built); the target always exists.
-        # llvm-nm reads ThinLTO bitcode; GNU nm cannot without the LTO plugin.
-        find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${CMAKE_CXX_COMPILER}/..")
-        set(nm_tool "${CMAKE_NM}")
-        if(GE_LLVM_NM)
-            set(nm_tool "${GE_LLVM_NM}")
-        endif()
         set(mimalloc_args --mimalloc-lib $<TARGET_FILE:ge3p::mimalloc> --nm ${nm_tool})
     endif()
     set(clang 0)
@@ -84,6 +109,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --config $<CONFIG>
             --binary $<TARGET_FILE:ge_test_base>
             --base-lib $<TARGET_FILE:ge_base>
+            --cpu-check-obj $<TARGET_OBJECTS:ge_base_baseline>
             --test-main-lib $<TARGET_FILE:ge_test_main>
             --objdump ${CMAKE_OBJDUMP}
             --readelf ${CMAKE_READELF}
@@ -91,4 +117,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --clang ${clang}
             ${mimalloc_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
+
+    # D1, D13, R16: one copy of each library per process, and operator new/delete
+    # exported by every engine module (shared build only).
+    if(GE_SHARED_LIBS)
+        add_test(NAME build.shared_build
+            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/check_shared_build.py
+                --readelf ${CMAKE_READELF}
+                --nm ${nm_tool}
+                --executable $<TARGET_FILE:ge_test_base>
+                --executable $<TARGET_FILE:ge_test_third_party>)
+        set_tests_properties(build.shared_build PROPERTIES LABELS "build")
+    endif()
 endif()

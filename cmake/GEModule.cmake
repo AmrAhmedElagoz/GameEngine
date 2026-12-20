@@ -14,6 +14,37 @@
 
 set(GE_LAYERS platform core resources systems gameplay tools)
 
+include(GenerateExportHeader)
+
+# Export macros and the shared build (D13, F0.3).
+#   Every compiled module gets a generated header ge/<name>/api.h with
+#   GE_<NAME>_API (and GE_<NAME>_NO_EXPORT, GE_<NAME>_DEPRECATED). Mark each
+#   function and class a module exports with it:
+#       #include "ge/base/api.h"
+#       GE_BASE_API void* heap_new(std::size_t size) noexcept;
+#   In the static build GE_<NAME>_STATIC is defined and the macros are empty. In
+#   the shared build (GE_SHARED_LIBS) they mean dllexport/dllimport on Windows
+#   and default visibility on Linux, where everything else is hidden, so a
+#   missing export fails to link on both OSes.
+#   INTERFACE modules (no sources yet) have no api.h: they export nothing.
+
+# _ge_link_runtime(<executable>)
+# What every executable needs from base, as OBJECT libraries (engine/core/base):
+#   ge_new_delete  the global operator new/delete replacement (D20, R16); not in
+#                  sanitizer builds. An OBJECT library because a definition in a
+#                  static library would win over the standard library's only by
+#                  link order.
+#   ge_exe_init    Windows shared build only: FTZ/DAZ again for the main thread,
+#                  which the loader resets after ge_base.dll's CPU check (D10).
+function(_ge_link_runtime target)
+    if(GE_REPLACE_NEW_DELETE)
+        target_link_libraries(${target} PRIVATE ge_new_delete ge::base)
+    endif()
+    if(TARGET ge_exe_init)
+        target_link_libraries(${target} PRIVATE ge_exe_init ge::base)
+    endif()
+endfunction()
+
 # ge_split_debug(<target>)
 #
 # D21: on Linux, Profile and Shipping binaries keep their DWARF in a separate
@@ -111,9 +142,31 @@ function(ge_add_module name)
             "${CMAKE_CURRENT_SOURCE_DIR}/include/*.hpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp")
-        add_library(${target} ${sources} ${headers})
+        if(GE_SHARED_LIBS)
+            set(type SHARED)
+            set(own_api_define ${target}_EXPORTS)   # CMake's DEFINE_SYMBOL default
+        else()
+            set(type STATIC)
+            string(TOUPPER "GE_${name}_STATIC" own_api_define)
+        endif()
+        add_library(${target} ${type} ${sources} ${headers})
+
+        # D13: ge/<name>/api.h, generated into the build tree.
+        string(TOUPPER "GE_${name}" macro_base)
+        set(api_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+        generate_export_header(${target}
+            BASE_NAME ${macro_base}
+            EXPORT_MACRO_NAME ${macro_base}_API
+            NO_EXPORT_MACRO_NAME ${macro_base}_NO_EXPORT
+            DEPRECATED_MACRO_NAME ${macro_base}_DEPRECATED
+            STATIC_DEFINE ${macro_base}_STATIC
+            EXPORT_FILE_NAME "${api_dir}/ge/${name}/api.h")
+        if(NOT GE_SHARED_LIBS)
+            target_compile_definitions(${target} PUBLIC ${own_api_define})
+        endif()
+
         target_include_directories(${target}
-            PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}/include" "${api_dir}"
             PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(${target}
             PUBLIC  ${pub_deps} ${ARG_LIBS}
@@ -134,6 +187,19 @@ function(ge_add_module name)
             _ge_add_object_part(${target} exceptions "${ARG_EXCEPTION_SOURCES}" "${ARG_LAYER}"
                 "${pub_deps};${ARG_LIBS};${priv_deps};${ARG_PRIVATE_LIBS}"
                 GE_EXCEPTIONS ON)                       # D4: exceptions on, RTTI still off
+        endif()
+        # The parts are compiled as part of the module: they export with its macro.
+        foreach(part IN ITEMS ${target}_baseline ${target}_exceptions)
+            if(TARGET ${part})
+                target_include_directories(${part} PRIVATE "${api_dir}")
+                target_compile_definitions(${part} PRIVATE ${own_api_define})
+            endif()
+        endforeach()
+
+        # D13, R16: in the shared build every module carries its own copy of the
+        # operator new/delete replacement; all copies forward to ge_base's heap.
+        if(GE_SHARED_LIBS AND GE_REPLACE_NEW_DELETE)
+            target_sources(${target} PRIVATE $<TARGET_OBJECTS:ge_new_delete>)
         endif()
 
         # Blueprint rule: no OS #ifdefs outside the platform layer. Only platform
@@ -175,5 +241,6 @@ function(ge_add_program name)
     add_executable(${name} ${sources})
     target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(${name} PRIVATE ${deps} ${ARG_LIBS} ge::build_settings)
+    _ge_link_runtime(${name})
     ge_split_debug(${name})
 endfunction()

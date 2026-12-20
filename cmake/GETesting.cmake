@@ -60,6 +60,7 @@ function(ge_add_test name)
         target_sources(${target} PRIVATE $<TARGET_OBJECTS:${target}_exceptions>)
     endif()
     set_target_properties(${target} PROPERTIES FOLDER "tests/unit")
+    _ge_link_runtime(${target})   # D20, R16: tests run on the engine's operator new
     ge_split_debug(${target})
 
     add_test(NAME unit.${name} COMMAND ${target})
