@@ -43,7 +43,7 @@ endif()
 
 # The global operator new/delete replacement (F0.3; D13, D20, R16): an OBJECT
 # library that cmake/GEModule.cmake links into every executable and, in the
-# shared build, every module. It forwards to src/memory/global_heap.cpp. Its
+# shared build, every module. It forwards to src/memory/GlobalHeap.cpp. Its
 # functions keep default visibility on Linux (one definition per process, which
 # libstdc++.so must use too). Not built in sanitizer builds.
 if(GE_REPLACE_NEW_DELETE)

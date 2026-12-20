@@ -20,7 +20,7 @@
 #include <cstddef>
 #include <new>
 
-// Declared here, not through ge/base/detail/global_heap.h: these objects are
+// Declared here, not through ge/base/detail/GlobalHeap.h: these objects are
 // also linked into ge_base's own DLL, where GE_BASE_API would mean dllimport for
 // a function defined in the same DLL. A plain declaration links in both cases.
 namespace ge::detail {

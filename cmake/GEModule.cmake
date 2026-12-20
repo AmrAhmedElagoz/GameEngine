@@ -127,6 +127,7 @@ function(ge_add_module name)
     _ge_check_deps(${name} ${rank} ${ARG_DEPS} ${ARG_PRIVATE_DEPS})
     set_property(GLOBAL PROPERTY GE_MODULE_LAYER_${name} ${ARG_LAYER})
     set_property(GLOBAL APPEND PROPERTY GE_MODULES ${name})
+    set_property(GLOBAL PROPERTY GE_MODULE_DIR_${name} "${CMAKE_CURRENT_SOURCE_DIR}")
 
     list(TRANSFORM ARG_DEPS         PREPEND "ge::" OUTPUT_VARIABLE pub_deps)
     list(TRANSFORM ARG_PRIVATE_DEPS PREPEND "ge::" OUTPUT_VARIABLE priv_deps)

@@ -188,6 +188,10 @@ if(MSVC)
         # of a polymorphic type with RTTI off (C4541); make both errors, as they
         # are on Clang. (MSVC ignores /MP under Ninja, so it is gone.)
         target_compile_options(ge_build_settings INTERFACE /we4530 /we4541)
+        # C4324 "structure was padded due to alignment specifier" reports exactly
+        # what alignas(GE_CACHE_LINE) is for (F1.1): data written by different
+        # threads kept on separate cache lines. clang-cl has no such warning.
+        target_compile_options(ge_build_settings INTERFACE /wd4324)
     endif()
     if(GE_WARNINGS_AS_ERRORS)
         target_compile_options(ge_build_settings INTERFACE /WX)

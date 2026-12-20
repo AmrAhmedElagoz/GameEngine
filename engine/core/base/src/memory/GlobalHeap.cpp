@@ -1,7 +1,7 @@
 // Engine heap entry points behind the global operator new/delete (F0.3).
-// See ge/base/detail/global_heap.h.
+// See ge/base/detail/GlobalHeap.h.
 
-#include "ge/base/detail/global_heap.h"
+#include "ge/base/detail/GlobalHeap.h"
 
 #if GE_REPLACE_NEW_DELETE
 

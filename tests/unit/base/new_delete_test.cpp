@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "ge/base/detail/global_heap.h"
+#include "ge/base/detail/GlobalHeap.h"
 
 #if GE_REPLACE_NEW_DELETE
 
