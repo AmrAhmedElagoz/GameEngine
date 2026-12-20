@@ -131,6 +131,7 @@ def main():
             check(not bitcode, "D22: Debug/Development objects are native (no LTO)")
 
     if a.mimalloc_lib:
+        check(pathlib.Path(a.mimalloc_lib).is_file(), f"R14: {a.mimalloc_lib} was built")
         # LLVM nm reads both native objects and ThinLTO bitcode.
         out = run([a.nm, "--defined-only", "--extern-only", a.mimalloc_lib])
         defined = {line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2}

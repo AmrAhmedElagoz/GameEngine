@@ -65,7 +65,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
         set(static_libstdcxx 0)
     endif()
     set(mimalloc_args "")
-    if(TARGET ge3p::mimalloc)
+    if(GE_ALLOCATOR STREQUAL "mimalloc")
+        # Only then is mimalloc linked (and built); the target always exists.
         # llvm-nm reads ThinLTO bitcode; GNU nm cannot without the LTO plugin.
         find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${CMAKE_CXX_COMPILER}/..")
         set(nm_tool "${CMAKE_NM}")
