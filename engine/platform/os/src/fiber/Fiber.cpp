@@ -1,8 +1,8 @@
 // Fibers (F5.8, D11). See ge/os/Fiber.h.
 //
 // The switch itself is Boost.Context's fcontext assembly (third_party/
-// boost_context). Around it: the stack, the starting state of a new fiber, one TIB
-// field fcontext leaves out, the ASan and TSan annotations, and the misuse checks.
+// boost_context). Around it: the stack, the starting state of a new fiber, two thread
+// fields fcontext leaves out on Windows, the ASan and TSan annotations, and the misuse checks.
 
 #include "ge/os/Fiber.h"
 
@@ -87,13 +87,32 @@ constexpr u16 kStartX87 = 0x037F;  // 64-bit precision, the System V default
 #endif
 
 #if GE_PLATFORM_WINDOWS
-// The TIB's ExceptionList (gs:[0]) of the calling thread. The TIB's address is read
-// again on every call (a volatile read): a fiber may have changed threads.
-// clang-cl has no __writegsqword, hence the pointer.
-GE_FORCEINLINE volatile u64& tib_exception_list() noexcept
-{
-    return *reinterpret_cast<volatile u64*>(__readgsqword(0x30));
-}
+// Two fields of the thread's TEB that belong to the stack, as Win32's SwitchToFiber
+// treats them, and that fcontext does not swap:
+//   ExceptionList         Wine (Proton) dispatches exceptions through it on x64 too:
+//                         without the swap, the thread's outermost handler ran
+//                         before a __except on the fiber.
+//   GuaranteedStackBytes  what SetThreadStackGuarantee asked for on the thread's own
+//                         stack. The kernel uses it when a stack overflows, and a
+//                         fiber's stack is not laid out for the thread's value.
+struct TebStackFields {
+    u64 exception_list = ~u64{0};  // empty
+    u32 guaranteed_stack_bytes = 0;  // the kernel's default
+
+    // The TEB's address is read again on every call (a volatile read): a fiber may
+    // have changed threads. clang-cl has no __writegsqword, hence the pointers.
+    static GE_FORCEINLINE TebStackFields read() noexcept
+    {
+        const u64 teb = __readgsqword(0x30);
+        return {*reinterpret_cast<volatile u64*>(teb), *reinterpret_cast<volatile u32*>(teb + 0x1748)};
+    }
+    GE_FORCEINLINE void write() const noexcept
+    {
+        const u64 teb = __readgsqword(0x30);
+        *reinterpret_cast<volatile u64*>(teb) = exception_list;
+        *reinterpret_cast<volatile u32*>(teb + 0x1748) = guaranteed_stack_bytes;
+    }
+};
 #endif
 
 template <class T>
@@ -172,15 +191,12 @@ struct FiberAccess {
         __tsan_switch_to_fiber(to.m_tool_state[0], 0);
 #endif
 #if GE_PLATFORM_WINDOWS
-        // The TIB's ExceptionList belongs to the stack, like the fields fcontext
-        // swaps. Wine (Proton) dispatches exceptions through it on x64 too: without
-        // this, the thread's outermost handler ran before a __except on the fiber.
-        const u64 exception_list = tib_exception_list();
+        const TebStackFields teb_fields = TebStackFields::read();
 #endif
         const ge_fcontext_transfer transfer = jump_fcontext(to.m_context, &to);
         // Something switched back to from, possibly on another thread.
 #if GE_PLATFORM_WINDOWS
-        tib_exception_list() = exception_list;
+        teb_fields.write();
 #endif
         return finish_switch(from, transfer.previous, fake_stack);
     }
@@ -189,7 +205,7 @@ struct FiberAccess {
     static void first_entry(ge_fcontext_transfer transfer)
     {
 #if GE_PLATFORM_WINDOWS
-        tib_exception_list() = ~u64{0};  // empty
+        TebStackFields{}.write();
 #endif
         Fiber& self = *static_cast<Fiber*>(transfer.data);
         const EntryRecord record = *entry_record(self);

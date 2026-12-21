@@ -12,13 +12,17 @@ namespace {
 // Laid out like a thread stack, so the kernel reports an overflow as
 // STATUS_STACK_OVERFLOW with room left for the handler:
 //
-//   region        reserved: the kernel commits these pages for the handler
-//   + 4 pages     PAGE_GUARD: touching it means the usable part is used up
-//   + 5 pages     low: committed, usable
+//   region         reserved: the kernel commits pages here for the handler
+//   + 11 pages     PAGE_GUARD: touching it means the usable part is used up
+//   + 12 pages     low: committed, usable
+//
+// The reserve is larger than the kernel needs by default. It costs nothing:
+// VirtualAlloc hands out address space in 64 KB steps, so a 64 KB stack takes 128 KB
+// either way, and reserved pages use no memory.
 //
 // The usable part is committed at once, so running fibers take no guard-page
 // faults to grow their stacks.
-constexpr usize kReservedSize = 4 * kPageSize;
+constexpr usize kReservedSize = 11 * kPageSize;
 constexpr usize kBelowStack = kReservedSize + kPageSize;
 
 Unexpected<Error> last_error() noexcept

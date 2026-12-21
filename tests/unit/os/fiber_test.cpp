@@ -316,8 +316,10 @@ TEST_CASE("fiber: fibers and adopted threads can be created again after destroy(
 
 namespace {
 
-// Jobs that wait all the time, so they keep moving between workers. A worker hands
-// a job back only after the job's switch has finished: the rule in Fiber.h.
+// Jobs that wait all the time and change workers every time: a worker never takes a
+// job it ran last, so the test does not depend on timing or on the number of cores.
+// A worker hands a job back only after the job's switch has finished: the rule in
+// Fiber.h.
 struct MovingJob {
     Fiber fiber;
     Fiber* worker = nullptr;
@@ -328,7 +330,7 @@ struct MovingJob {
     int moves = 0;
 };
 
-constexpr int kRounds = 2000;
+constexpr int kRounds = 500;
 
 [[noreturn]] void moving_job_main(void* user_data, void*)
 {
@@ -367,10 +369,16 @@ TEST_CASE("fiber: many fibers move between threads without losing state")
             Fiber self;
             const bool adopted = self.adopt_thread().has_value();
             while (adopted && unfinished.load(std::memory_order_relaxed) > 0) {
+                bool idle = true;
                 for (MovingJob& job : jobs) {
                     if (!job.available.exchange(false, std::memory_order_acquire)) {
                         continue;
                     }
+                    if (job.worker == &self) {  // ran here last: leave it to another worker
+                        job.available.store(true, std::memory_order_release);
+                        continue;
+                    }
+                    idle = false;
                     job.worker = &self;
                     auto& stopped = *static_cast<MovingJob*>(switch_fiber(self, job.fiber));
                     if (stopped.finished) {
@@ -378,6 +386,9 @@ TEST_CASE("fiber: many fibers move between threads without losing state")
                     } else {
                         stopped.available.store(true, std::memory_order_release);
                     }
+                }
+                if (idle) {
+                    std::this_thread::yield();
                 }
             }
         });
@@ -390,13 +401,11 @@ TEST_CASE("fiber: many fibers move between threads without losing state")
     for (int i = 0; i < kRounds; ++i) {
         expected = expected * 0.75 + i;
     }
-    int moves = 0;
     for (const MovingJob& job : jobs) {
         CHECK(job.rounds == kRounds);
         CHECK(job.value == expected);
-        moves += job.moves;
+        CHECK(job.moves == kRounds);  // every wait ended on another thread
     }
-    CHECK(moves > 0);  // otherwise the test proved nothing
 }
 
 // --- Misuse -----------------------------------------------------------------------------
@@ -502,12 +511,18 @@ const Fiber* g_overflowing = nullptr;
 
 LONG CALLBACK report_overflow(EXCEPTION_POINTERS* info)
 {
-    if (info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
-        static const char text[] = "handler: fiber stack overflow\n";
-        DWORD written = 0;
-        WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, sizeof(text) - 1, &written, nullptr);
-        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(ge::kAssertExitCode));
+    // Little stack is left here: no formatting, no big locals.
+    static const char overflow[] = "handler: fiber stack overflow\n";
+    static const char violation[] = "handler: access violation, not a stack overflow\n";
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    const bool overflowed = code == EXCEPTION_STACK_OVERFLOW;
+    if (!overflowed && code != EXCEPTION_ACCESS_VIOLATION) {
+        return EXCEPTION_CONTINUE_SEARCH;
     }
+    DWORD written = 0;
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), overflowed ? overflow : violation,
+              static_cast<DWORD>(overflowed ? sizeof(overflow) - 1 : sizeof(violation) - 1), &written, nullptr);
+    TerminateProcess(GetCurrentProcess(), overflowed ? static_cast<UINT>(ge::kAssertExitCode) : 1u);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -573,6 +588,35 @@ TEST_CASE("fiber: a stack overflow hits the guard and a handler can report it")
     GE_EXPECT_DEATH(overflow_a_fiber(), "handler: fiber stack overflow");
 }
 
+#    if defined(_WIN32)
+
+namespace {
+
+void overflow_a_win32_fiber()
+{
+    install_overflow_handler();
+    ConvertThreadToFiber(nullptr);
+    void* fiber = CreateFiber(
+        64 * 1024,
+        [](void*) {
+            volatile int depth = 0;
+            (void)recurse(&depth);
+        },
+        nullptr);
+    SwitchToFiber(fiber);
+}
+
+}  // namespace
+
+// The reference for the test above. If this one fails too, the handler or the test is
+// wrong; if only the one above fails, our stack layout or switch is.
+TEST_CASE("fiber: reference: the same overflow on a Win32 fiber is reported the same way")
+{
+    GE_EXPECT_DEATH(overflow_a_win32_fiber(), "handler: fiber stack overflow");
+}
+
+#    endif
+
 #endif
 
 // --- Windows: what the OS sees of a fiber's stack --------------------------------------------
@@ -584,8 +628,16 @@ namespace {
 struct TibFields {
     std::uintptr_t base = 0;
     std::uintptr_t limit = 0;
+    ULONG guarantee = 1;
     bool exception_handled = false;
 };
+
+// The calling thread's SetThreadStackGuarantee value; asking for 0 only reads it.
+ULONG stack_guarantee()
+{
+    ULONG bytes = 0;
+    return SetThreadStackGuarantee(&bytes) != FALSE ? bytes : ~0ul;
+}
 
 const NT_TIB& tib()
 {
@@ -607,12 +659,15 @@ GE_NOINLINE bool raise_and_handle()
 TEST_CASE("fiber: Windows sees the fiber's stack, and structured exceptions work on it")
 {
     const auto thread_base = reinterpret_cast<std::uintptr_t>(tib().StackBase);
+    ULONG wanted = 32 * 1024;  // the thread's own; doctest sets the same
+    CHECK(SetThreadStackGuarantee(&wanted) != FALSE);
     TibFields fields;
     Script script(
         [](Script& s) {
             auto& out = *static_cast<TibFields*>(s.data);
             out.base = reinterpret_cast<std::uintptr_t>(tib().StackBase);
             out.limit = reinterpret_cast<std::uintptr_t>(tib().StackLimit);
+            out.guarantee = stack_guarantee();
             out.exception_handled = raise_and_handle();
         },
         &fields);
@@ -620,6 +675,8 @@ TEST_CASE("fiber: Windows sees the fiber's stack, and structured exceptions work
     script.resume();
     CHECK(fields.base == reinterpret_cast<std::uintptr_t>(bounds.high));
     CHECK(fields.limit == reinterpret_cast<std::uintptr_t>(bounds.low));
+    CHECK(fields.guarantee == 0);  // not the thread's: the fiber's stack is laid out for the default
+    CHECK(stack_guarantee() == 32 * 1024);
     CHECK(fields.exception_handled);
     CHECK(reinterpret_cast<std::uintptr_t>(tib().StackBase) == thread_base);
 }
