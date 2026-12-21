@@ -10,6 +10,12 @@ namespace ge::os::detail {
 
 inline constexpr usize kPageSize = 4096;  // x86-64, both OSes
 
+// Windows: stack the kernel keeps for exception handlers when a fiber's stack
+// overflows (what SetThreadStackGuarantee sets for a thread). The default, 0, keeps
+// a page or two. The exception frame alone is 2 to 4 KB, depending on the CPU's vector
+// registers, and if it does not fit the process dies without running any handler.
+inline constexpr u32 kFiberStackGuarantee = 32 * 1024;
+
 struct FiberStack {
     u8* low = nullptr;  // usable part, page-aligned
     usize size = 0;

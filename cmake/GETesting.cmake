@@ -1,8 +1,8 @@
 # Test helpers.
 #
 # ---------------------------------------------------------------------------
-# NOTE FOR JANE (owner of F0.7, the test harness): this is a MINIMAL version,
-# written by stream A (Amr) on 2026-12-20 so the F0-F2 work can be tested from
+# NOTE FOR STREAM C (owner of F0.7, the test harness): this is a MINIMAL version,
+# written by stream A on 2026-12-20 so the F0-F2 work can be tested from
 # its first commit. It is yours to replace or extend; keep ge_add_test()'s
 # signature or update its callers.
 # Added by stream A for F1.2 (2026-12-20), first versions, also yours:

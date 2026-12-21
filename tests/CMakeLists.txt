@@ -7,7 +7,7 @@
 include(GETesting)
 
 # The doctest main() shared by every unit-test binary. Minimal harness, see the
-# note for Jane in cmake/GETesting.cmake.
+# note for stream C in cmake/GETesting.cmake.
 # It also holds the death-test helper and the GE_ENSURE recorder (D5, F1.2):
 # tests include "ge/test/DeathTest.h".
 add_library(ge_test_main STATIC support/test_main.cpp support/DeathTest.cpp)

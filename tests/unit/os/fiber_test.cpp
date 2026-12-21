@@ -509,9 +509,22 @@ const Fiber* g_overflowing = nullptr;
 
 #    if defined(_WIN32)
 
+// How much stack an overflow handler may count on, and the guarantee that provides it.
+constexpr usize kHandlerStack = 16 * 1024;
+constexpr ULONG kGuarantee = 32 * 1024;
+
+bool g_use_handler_stack = false;
+
+GE_NOINLINE void use_handler_stack()
+{
+    volatile u8 frame[kHandlerStack];
+    for (usize i = 0; i < kHandlerStack; i += 512) {
+        frame[i] = 1;
+    }
+}
+
 LONG CALLBACK report_overflow(EXCEPTION_POINTERS* info)
 {
-    // Little stack is left here: no formatting, no big locals.
     static const char overflow[] = "handler: fiber stack overflow\n";
     static const char violation[] = "handler: access violation, not a stack overflow\n";
     const DWORD code = info->ExceptionRecord->ExceptionCode;
@@ -522,12 +535,17 @@ LONG CALLBACK report_overflow(EXCEPTION_POINTERS* info)
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), overflowed ? overflow : violation,
               static_cast<DWORD>(overflowed ? sizeof(overflow) - 1 : sizeof(violation) - 1), &written, nullptr);
+    if (overflowed && g_use_handler_stack) {
+        use_handler_stack();  // too little stack left: this faults, and the exit code is wrong
+    }
     TerminateProcess(GetCurrentProcess(), overflowed ? static_cast<UINT>(ge::kAssertExitCode) : 1u);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
 void install_overflow_handler()
 {
+    // Wine 6 ignores the stack guarantee and always leaves the handler a page or two.
+    g_use_handler_stack = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") == nullptr;
     AddVectoredExceptionHandler(1, &report_overflow);
 }
 
@@ -599,6 +617,11 @@ void overflow_a_win32_fiber()
     void* fiber = CreateFiber(
         64 * 1024,
         [](void*) {
+            // A Win32 fiber starts without a guarantee; ours start with one.
+            ULONG guarantee = kGuarantee;
+            if (SetThreadStackGuarantee(&guarantee) == FALSE) {
+                std::fputs("SetThreadStackGuarantee failed\n", stderr);
+            }
             volatile int depth = 0;
             (void)recurse(&depth);
         },
@@ -659,7 +682,7 @@ GE_NOINLINE bool raise_and_handle()
 TEST_CASE("fiber: Windows sees the fiber's stack, and structured exceptions work on it")
 {
     const auto thread_base = reinterpret_cast<std::uintptr_t>(tib().StackBase);
-    ULONG wanted = 32 * 1024;  // the thread's own; doctest sets the same
+    ULONG wanted = 64 * 1024;  // the thread's own; differs from the fiber's
     CHECK(SetThreadStackGuarantee(&wanted) != FALSE);
     TibFields fields;
     Script script(
@@ -675,8 +698,8 @@ TEST_CASE("fiber: Windows sees the fiber's stack, and structured exceptions work
     script.resume();
     CHECK(fields.base == reinterpret_cast<std::uintptr_t>(bounds.high));
     CHECK(fields.limit == reinterpret_cast<std::uintptr_t>(bounds.low));
-    CHECK(fields.guarantee == 0);  // not the thread's: the fiber's stack is laid out for the default
-    CHECK(stack_guarantee() == 32 * 1024);
+    CHECK(fields.guarantee == 32 * 1024);  // the fiber's own: its stack is laid out for it
+    CHECK(stack_guarantee() == 64 * 1024);
     CHECK(fields.exception_handled);
     CHECK(reinterpret_cast<std::uintptr_t>(tib().StackBase) == thread_base);
 }

@@ -93,11 +93,12 @@ constexpr u16 kStartX87 = 0x037F;  // 64-bit precision, the System V default
 //                         without the swap, the thread's outermost handler ran
 //                         before a __except on the fiber.
 //   GuaranteedStackBytes  what SetThreadStackGuarantee asked for on the thread's own
-//                         stack. The kernel uses it when a stack overflows, and a
-//                         fiber's stack is not laid out for the thread's value.
+//                         stack: how much the kernel keeps for the handler when the
+//                         stack overflows. A fiber's stack is laid out for its own
+//                         value, not for the thread's.
 struct TebStackFields {
     u64 exception_list = ~u64{0};  // empty
-    u32 guaranteed_stack_bytes = 0;  // the kernel's default
+    u32 guaranteed_stack_bytes = detail::kFiberStackGuarantee;
 
     // The TEB's address is read again on every call (a volatile read): a fiber may
     // have changed threads. clang-cl has no __writegsqword, hence the pointers.

@@ -1,6 +1,6 @@
 # Build and test on every push and pull request.
 #
-# Owner: John (F0.4 CI, F0.5 sanitizer jobs). First version by stream A, 2026-12-20.
+# Owner: stream B (F0.4 CI, F0.5 sanitizer jobs). First version by stream A, 2026-12-20.
 #
 # Every entry builds the engine modules as unity builds with warnings as errors,
 # except one non-unity entry (linux-clang Debug): a unity build hides an include

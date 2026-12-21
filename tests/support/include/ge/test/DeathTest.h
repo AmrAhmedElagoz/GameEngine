@@ -2,7 +2,7 @@
 
 // Death tests (D5) and the GE_ENSURE recorder (D4) for unit tests.
 //
-// NOTE FOR JANE (owner of F0.7): first version, written by stream A for F1.2
+// NOTE FOR STREAM C (owner of F0.7): first version, written by stream A for F1.2
 // (2026-12-20), as the note in cmake/GETesting.cmake announced. Replace or
 // extend it; keep GE_EXPECT_DEATH's meaning or update its callers.
 //
