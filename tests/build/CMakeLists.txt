@@ -114,15 +114,21 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" A
         TIMEOUT 120
         PASS_REGULAR_EXPRESSION "Status: SUCCESS"
         FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+    # No death tests under SDE: each one starts a child process, which is one more
+    # emulator that can fail on its own. Seen on Windows CI: "Application memory
+    # management request overlapping with existing Pin mapping" in one of the ten
+    # children. unit.base runs the death tests without SDE.
+    set(sde_environment "GE_SKIP_DEATH_TESTS=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
     # engine) running inside the same process: an intermittent hang that a
     # timeout cannot end, because the stopped process never receives the signal.
     # Leaks are still checked by unit.base, which runs the same binary without SDE.
     if("address" IN_LIST GE_SANITIZERS)
-        set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
-            PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+        list(APPEND sde_environment "ASAN_OPTIONS=detect_leaks=0")
     endif()
+    set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
+        PROPERTIES ENVIRONMENT "${sde_environment}")
 elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
 endif()

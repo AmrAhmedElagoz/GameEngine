@@ -35,6 +35,11 @@ struct DeathOutcome {
     [[nodiscard]] bool contains(const char* text) const { return output.find(text) != std::string::npos; }
 };
 
+// True if the environment variable GE_SKIP_DEATH_TESTS is set: every GE_EXPECT_DEATH
+// does nothing. For runs under an emulator, where each child process is a second
+// emulator that can fail for its own reasons (tests/build, the SDE tests). The first
+// skipped statement prints a note.
+[[nodiscard]] bool death_tests_skipped();
 // True in a death-test child (GE_DEATH_TEST is set).
 [[nodiscard]] bool in_death_test_child();
 // True in the child for this statement.
@@ -79,7 +84,7 @@ void initialize_test_process();  // test main(): dialogs off, death-test mode
                 statement;                                                                         \
                 ::ge::test::death_statement_returned(ge_death_id);                                 \
             }                                                                                      \
-        } else {                                                                                   \
+        } else if (!::ge::test::death_tests_skipped()) {                                           \
             const ::ge::test::DeathOutcome ge_death = ::ge::test::run_death_test(ge_death_id);     \
             INFO("death test child output:\n" << ge_death.output);                                 \
             CHECK(ge_death.started);                                                               \
