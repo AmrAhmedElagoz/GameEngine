@@ -71,6 +71,22 @@ endif()
 # local builds default to non-unity so one-file rebuilds stay small.
 option(GE_UNITY_BUILD "Build engine modules as unity builds" OFF)
 
+# D25: compile through sccache, which reuses the object files of earlier builds. CI
+# turns it on; locally it is worth it when switching branches or build folders.
+option(GE_SCCACHE "Compile through sccache (cmake/toolchain.json has the version)" OFF)
+if(GE_SCCACHE)
+    find_program(GE_SCCACHE_EXECUTABLE NAMES sccache
+        HINTS "$ENV{GE_SCCACHE_DIR}" "$ENV{HOME}/.cache/ge-tools/sccache-0.21.0"
+        DOC "sccache, for GE_SCCACHE" REQUIRED)
+    # Not for assembly: a handful of files, and sccache has no support for ml64.
+    set(CMAKE_C_COMPILER_LAUNCHER "${GE_SCCACHE_EXECUTABLE}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${GE_SCCACHE_EXECUTABLE}")
+    # D25: no precompiled headers with sccache (SDL has one). MSVC-style ones are not
+    # cached, and with clang's -gsplit-dwarf the build fails: sccache defines a macro
+    # with each object's .dwo path, which then differs from the header's.
+    set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+endif()
+
 # F1.5: Tracy is built with TRACY_ON_DEMAND; turn this on to capture startup.
 option(GE_TRACY_CAPTURE_STARTUP "Tracy collects from process start (no TRACY_ON_DEMAND)" OFF)
 

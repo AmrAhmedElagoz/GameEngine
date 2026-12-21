@@ -91,33 +91,65 @@ endif()
 # AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code
 # runs (SDE reports an invalid opcode otherwise). Haswell (-hsw) is the first
 # x86-64-v3 CPU: everything must pass there.
+# GE_CPU_BASELINE=v2 (nightly) does the same one level down: Penryn (-pnr) has no
+# SSE4.2, Nehalem (-nhm) is the first x86-64-v2 CPU. There every unit test runs on
+# Nehalem, because CI's own CPUs would hide a v3 instruction in a v2 build.
 find_program(GE_SDE_EXECUTABLE NAMES sde64 sde
     HINTS "$ENV{GE_SDE_DIR}" "$ENV{HOME}/.cache/ge-tools/sde-10.17.0"
     DOC "Intel SDE (cmake/toolchain.json), for the D10 CPU-check tests")
 # Not when cross-compiling: the SDE found on the host cannot run the target's binaries.
-if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" AND NOT CMAKE_CROSSCOMPILING)
-    add_test(NAME build.cpu_check_sde_without_avx2
-        COMMAND ${GE_SDE_EXECUTABLE} -snb -- $<TARGET_FILE:ge_test_base>)
+if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
+    if(GE_CPU_BASELINE STREQUAL "v3")
+        set(sde_too_old_test build.cpu_check_sde_without_avx2)
+        set(sde_too_old_cpu -snb)
+        set(sde_missing_feature "AVX2")
+        set(sde_oldest_name haswell)
+        set(sde_oldest_cpu -hsw)
+        set(sde_unit_tests base)
+    else()
+        set(sde_too_old_test build.cpu_check_sde_without_sse42)
+        set(sde_too_old_cpu -pnr)
+        set(sde_missing_feature "SSE4\\.2")
+        set(sde_oldest_name nehalem)
+        set(sde_oldest_cpu -nhm)
+        set(sde_unit_tests base os third_party)
+    endif()
+
+    add_test(NAME ${sde_too_old_test}
+        COMMAND ${GE_SDE_EXECUTABLE} ${sde_too_old_cpu} -- $<TARGET_FILE:ge_test_base>)
     # TIMEOUT: a run takes about a second, so a hang fails in two minutes instead
     # of blocking the job (ctest kills the whole process tree).
-    set_tests_properties(build.cpu_check_sde_without_avx2 PROPERTIES
+    set_tests_properties(${sde_too_old_test} PROPERTIES
         LABELS "build;sde"
         TIMEOUT 120
-        PASS_REGULAR_EXPRESSION "This CPU is missing:.* AVX2"
+        PASS_REGULAR_EXPRESSION "This CPU is missing:.* ${sde_missing_feature}"
         FAIL_REGULAR_EXPRESSION "invalid opcode|SDE ERROR|test cases:")
-    add_test(NAME build.cpu_check_sde_haswell
-        COMMAND ${GE_SDE_EXECUTABLE} -hsw -- $<TARGET_FILE:ge_test_base>)
-    # PASS needs doctest's own success line: a crash or a sanitizer abort under
-    # emulation must not count as a pass.
-    set_tests_properties(build.cpu_check_sde_haswell PROPERTIES
-        LABELS "build;sde"
-        TIMEOUT 120
-        PASS_REGULAR_EXPRESSION "Status: SUCCESS"
-        FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+
+    set(sde_tests ${sde_too_old_test})
+    foreach(name IN LISTS sde_unit_tests)
+        if(NOT TARGET ge_test_${name})
+            continue()
+        endif()
+        if(name STREQUAL "base")
+            set(sde_test build.cpu_check_sde_${sde_oldest_name})
+        else()
+            set(sde_test build.${name}_sde_${sde_oldest_name})
+        endif()
+        add_test(NAME ${sde_test}
+            COMMAND ${GE_SDE_EXECUTABLE} ${sde_oldest_cpu} -- $<TARGET_FILE:ge_test_${name}>)
+        # PASS needs doctest's own success line: a crash or a sanitizer abort under
+        # emulation must not count as a pass.
+        set_tests_properties(${sde_test} PROPERTIES
+            LABELS "build;sde"
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "Status: SUCCESS"
+            FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+        list(APPEND sde_tests ${sde_test})
+    endforeach()
     # No death tests under SDE: each one starts a child process, which is one more
     # emulator that can fail on its own. Seen on Windows CI: "Application memory
     # management request overlapping with existing Pin mapping" in one of the ten
-    # children. unit.base runs the death tests without SDE.
+    # children. The unit.* tests run the death tests without SDE.
     set(sde_environment "GE_SKIP_DEATH_TESTS=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
@@ -127,7 +159,7 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" A
     if("address" IN_LIST GE_SANITIZERS)
         list(APPEND sde_environment "ASAN_OPTIONS=detect_leaks=0")
     endif()
-    set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
+    set_tests_properties(${sde_tests}
         PROPERTIES ENVIRONMENT "${sde_environment}")
 elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
