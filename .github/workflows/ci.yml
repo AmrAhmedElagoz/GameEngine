@@ -1,17 +1,17 @@
 # Build and test on every push and pull request.
 #
-# ---------------------------------------------------------------------------
-# NOTE FOR JOHN (owner of F0.4 CI and F0.5 sanitizer jobs): this is a MINIMAL
-# workflow, written by stream A (Amr) on 2026-12-20 so every push builds and
-# runs the unit tests on both OSes from the first commit. It is yours to extend.
-# Still missing from F0.4/F0.5:
-#   - the shared-library entry (F0.3), unity + one non-unity entry (D25),
-#     Ubuntu 24.04 / 26.04 test runs, the cross-OS checksum and SDE jobs, the
-#     nightly v2 build, sccache and dependency caching, warnings as errors;
-#   - self-hosted reference runners (D17), which never run fork builds.
+# Owner: John (F0.4 CI, F0.5 sanitizer jobs). First version by stream A, 2026-12-20.
+#
+# Every entry builds the engine modules as unity builds with warnings as errors,
+# except one non-unity entry (linux-clang Debug): a unity build hides an include
+# that is missing in a .cpp file (D25).
+#
+# Still missing from F0.4: sccache, the Ubuntu 24.04 / 26.04 test runs, the nightly
+# GE_CPU_BASELINE=v2 build, and the cross-OS checksum job (needs F7.3). Self-hosted
+# reference runners (D17) come later and never run builds from forks.
+#
 # Toolchain versions come from cmake/toolchain.json; the job fails if the
 # installed compiler reports a different version (D2).
-# ---------------------------------------------------------------------------
 
 name: CI
 
@@ -43,7 +43,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { compiler: clang, preset: linux-clang, config: Debug }
+          # D25: the one non-unity entry; every other entry is a unity build.
+          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF" }
           - { compiler: clang, preset: linux-clang, config: Development }
           - { compiler: clang, preset: linux-clang, config: Profile }
           - { compiler: clang, preset: linux-clang, config: Shipping }
@@ -160,7 +161,9 @@ jobs:
           python3 scripts/deps.py notices --check
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: |
+          cmake --preset ${{ matrix.preset }} \
+            -DGE_UNITY_BUILD=${{ matrix.unity || 'ON' }} -DGE_WARNINGS_AS_ERRORS=ON
 
       - name: Build
         run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
@@ -271,12 +274,13 @@ jobs:
         run: |
           if ("${{ matrix.compiler }}" -eq "clang-cl") {
             cmake --preset ${{ matrix.preset }} `
+              -DGE_UNITY_BUILD=ON -DGE_WARNINGS_AS_ERRORS=ON `
               -DCMAKE_C_COMPILER=C:/LLVM/bin/clang-cl.exe `
               -DCMAKE_CXX_COMPILER=C:/LLVM/bin/clang-cl.exe `
               -DCMAKE_LINKER=C:/LLVM/bin/lld-link.exe `
               -DCMAKE_AR=C:/LLVM/bin/llvm-lib.exe
           } else {
-            cmake --preset ${{ matrix.preset }}
+            cmake --preset ${{ matrix.preset }} -DGE_UNITY_BUILD=ON -DGE_WARNINGS_AS_ERRORS=ON
           }
 
       - name: Build
