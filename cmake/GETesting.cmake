@@ -63,6 +63,11 @@ function(ge_add_test name)
         target_sources(${target} PRIVATE $<TARGET_OBJECTS:${target}_exceptions>)
     endif()
     set_target_properties(${target} PROPERTIES FOLDER "tests/unit")
+    if(GE_COMPILER_MSVC)
+        # C4702 "unreachable code": the statement of a GE_EXPECT_DEATH is meant
+        # never to return, so the macro's code after it is unreachable by design.
+        target_compile_options(${target} PRIVATE /wd4702)
+    endif()
     _ge_link_runtime(${target})   # D20, R16: tests run on the engine's operator new
     ge_split_debug(${target})
 

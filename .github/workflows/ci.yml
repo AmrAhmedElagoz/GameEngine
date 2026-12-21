@@ -165,8 +165,9 @@ jobs:
           cmake --preset ${{ matrix.preset }} \
             -DGE_UNITY_BUILD=${{ matrix.unity || 'ON' }} -DGE_WARNINGS_AS_ERRORS=ON
 
+      # -k 0: keep going after an error, so one run shows every failing file.
       - name: Build
-        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }} -- -k 0
 
       # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
       # test instead of holding the runner (tests/build sets 120 s for SDE).
@@ -283,8 +284,9 @@ jobs:
             cmake --preset ${{ matrix.preset }} -DGE_UNITY_BUILD=ON -DGE_WARNINGS_AS_ERRORS=ON
           }
 
+      # -k 0: keep going after an error, so one run shows every failing file.
       - name: Build
-        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }} -- -k 0
 
       # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
       # test instead of holding the runner (tests/build sets 120 s for SDE).
