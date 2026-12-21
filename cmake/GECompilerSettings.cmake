@@ -88,11 +88,13 @@ if(GE_COMPILER_GNU_LIKE)
     add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
 endif()
 
-# Sanitizers (F0.5). They reach the dependencies too.
+# Sanitizers (F0.5). They reach the dependencies too. Without
+# -fno-sanitize-recover UBSan prints its finding and the program still exits with
+# 0, so the tests would pass (checked by build.ubsan_stops).
 if(GE_SANITIZERS AND NOT MSVC)
     list(JOIN GE_SANITIZERS "," ge_san)
     add_compile_options(
-        "$<${ge_c_cxx}:-fsanitize=${ge_san};-fno-omit-frame-pointer>")
+        "$<${ge_c_cxx}:-fsanitize=${ge_san};-fno-sanitize-recover=all;-fno-omit-frame-pointer>")
     add_link_options(-fsanitize=${ge_san})
 endif()
 

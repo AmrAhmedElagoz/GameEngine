@@ -55,11 +55,17 @@ endif()
 # inlining and LTO. See cmake/GEModule.cmake (export macros, ge_new_delete).
 option(GE_SHARED_LIBS "Build engine modules as shared libraries" OFF)
 
-# D11: fiber backend. 'own' is the engine's assembly switch; the others are the
-# fallback ladder (win32 on Windows, fcontext on Linux, ucontext for correctness
-# only). Implemented by F5.8 (stream B).
-set(GE_FIBER_BACKEND "own" CACHE STRING "Fiber backend (own, win32, fcontext, ucontext)")
-set_property(CACHE GE_FIBER_BACKEND PROPERTY STRINGS own win32 fcontext ucontext)
+# D11: fiber backend (F5.8, stream B). Implemented so far: fcontext, on both OSes,
+# so it is the default until the engine's own assembly switch exists. Planned:
+# own (the default once it passes the fiber tests, decided at M1), win32 (the
+# Windows fallback) and ucontext (Linux, for correctness only).
+set(GE_FIBER_BACKEND "fcontext" CACHE STRING "Fiber backend (fcontext)")
+set_property(CACHE GE_FIBER_BACKEND PROPERTY STRINGS fcontext)
+if(NOT GE_FIBER_BACKEND STREQUAL "fcontext")
+    message(FATAL_ERROR "GE_FIBER_BACKEND=${GE_FIBER_BACKEND} is not implemented yet. "
+        "A build folder from before 2026-12-21 still has the old default 'own': "
+        "configure it once with -DGE_FIBER_BACKEND=fcontext")
+endif()
 
 # D25: unity builds for engine modules. CI builds unity plus one non-unity entry;
 # local builds default to non-unity so one-file rebuilds stay small.

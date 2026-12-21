@@ -50,15 +50,31 @@ add_library(ge3p::rapidhash ALIAS ge3p_rapidhash)
 target_include_directories(ge3p_rapidhash SYSTEM INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/rapidhash/include")
 
-# --- Boost.Context fcontext assembly (D11): Linux x86-64 only --------------------
-# The Linux fallback fiber backend (GE_FIBER_BACKEND=fcontext, owned by os) and a
-# test-only fiber for the F1.6 thread-migration test. No Boost dependency: only
-# the three System V assembly files are vendored.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
-    add_library(ge3p_fcontext STATIC
-        boost_context/asm/jump_x86_64_sysv_elf_gas.S
-        boost_context/asm/make_x86_64_sysv_elf_gas.S
-        boost_context/asm/ontop_x86_64_sysv_elf_gas.S)
+# --- Boost.Context fcontext assembly (D11), x86-64 -------------------------------
+# The fcontext fiber backend (GE_FIBER_BACKEND=fcontext, owned by os): the Linux
+# fallback, and on Windows a second implementation to check the others against.
+# Also a test-only fiber for the F1.6 thread-migration test. No Boost dependency:
+# only the assembly files are vendored.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    if(NOT MSVC)
+        add_library(ge3p_fcontext STATIC
+            boost_context/asm/jump_x86_64_sysv_elf_gas.S
+            boost_context/asm/make_x86_64_sysv_elf_gas.S
+            boost_context/asm/ontop_x86_64_sysv_elf_gas.S)
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")   # clang-cl
+        add_library(ge3p_fcontext STATIC
+            boost_context/asm/jump_x86_64_ms_pe_clang_gas.S
+            boost_context/asm/make_x86_64_ms_pe_clang_gas.S)
+        # CMake knows no debug-info or runtime-library flags for clang-cl's assembler.
+        set_target_properties(ge3p_fcontext PROPERTIES
+            MSVC_DEBUG_INFORMATION_FORMAT "" MSVC_RUNTIME_LIBRARY "")
+    else()                                           # MSVC: ml64
+        add_library(ge3p_fcontext STATIC
+            boost_context/asm/jump_x86_64_ms_pe_masm.asm
+            boost_context/asm/make_x86_64_ms_pe_masm.asm)
+        # The .asm files expect it: empty means "do not export from a DLL".
+        target_compile_definitions(ge3p_fcontext PRIVATE BOOST_CONTEXT_EXPORT=)
+    endif()
     add_library(ge3p::fcontext ALIAS ge3p_fcontext)
     set_target_properties(ge3p_fcontext PROPERTIES LINKER_LANGUAGE C FOLDER "third_party")
 endif()

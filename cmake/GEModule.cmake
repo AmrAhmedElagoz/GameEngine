@@ -4,6 +4,7 @@
 #   <module>/CMakeLists.txt     ge_add_module(<name> LAYER <layer> DEPS ...)
 #   <module>/include/ge/<name>/ public headers   (#include "ge/<name>/...")
 #   <module>/src/               private sources and headers
+#   <module>/src/windows|linux/ the same, compiled on that OS only
 #   <module>/README.md          scope
 #
 # Layer rule (blueprint principle 1): a module may only depend on modules in its
@@ -140,6 +141,16 @@ function(ge_add_module name)
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
+    # src/windows/ and src/linux/ are compiled on their own OS only (F5).
+    foreach(os IN ITEMS windows linux)
+        string(TOLOWER "${CMAKE_SYSTEM_NAME}" target_os)
+        if(NOT os STREQUAL target_os)
+            file(GLOB_RECURSE other_os_sources CONFIGURE_DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/${os}/*.cpp"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/${os}/*.c")
+            list(REMOVE_ITEM sources ${other_os_sources})
+        endif()
+    endforeach()
 
     if(sources OR ARG_BASELINE_SOURCES OR ARG_EXCEPTION_SOURCES OR ARG_NO_LTO_SOURCES)
         file(GLOB_RECURSE headers CONFIGURE_DEPENDS

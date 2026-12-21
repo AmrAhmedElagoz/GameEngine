@@ -68,6 +68,24 @@ set_tests_properties(build.result_nodiscard PROPERTIES
     PASS_REGULAR_EXPRESSION "Werror,-Wunused-(result|value)|Werror=unused-(result|value)|C4834"
     FAIL_REGULAR_EXPRESSION "Linking CXX executable")
 
+# --- F0.5: a UBSan finding fails the run --------------------------------------------
+# UBSan's default is to print the error, continue and exit with 0, so a sanitizer
+# job would stay green. The build turns that off (-fno-sanitize-recover in
+# cmake/GECompilerSettings.cmake). The test needs UBSan's report and must not see
+# the line printed after it. UBSAN_OPTIONS is emptied so that a preset's or a
+# shell's halt_on_error=1 cannot hide a missing flag.
+if("undefined" IN_LIST GE_SANITIZERS)
+    add_executable(ge_ubsan_stops ubsan_stops.cpp)
+    target_link_libraries(ge_ubsan_stops PRIVATE ge::build_settings)
+    set_target_properties(ge_ubsan_stops PROPERTIES FOLDER "tests/build")
+    add_test(NAME build.ubsan_stops COMMAND ge_ubsan_stops)
+    set_tests_properties(build.ubsan_stops PROPERTIES
+        LABELS "build"
+        ENVIRONMENT "UBSAN_OPTIONS="
+        PASS_REGULAR_EXPRESSION "runtime error: signed integer overflow"
+        FAIL_REGULAR_EXPRESSION "continued after undefined behavior")
+endif()
+
 # --- D10: the CPU check under Intel SDE -----------------------------------------
 # Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no
 # AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code

@@ -1,0 +1,627 @@
+// F5.8, D11: the fiber test suite. Every fiber backend must pass it on both OSes;
+// the M1 backend decision is based on it. Usage examples: fiber_example_test.cpp.
+
+#include <doctest/doctest.h>
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include <xmmintrin.h>
+
+#include "ge/base/Assert.h"
+#include "ge/base/Compiler.h"
+#include "ge/os/Fiber.h"
+#include "ge/test/DeathTest.h"
+
+#if defined(_WIN32)
+#    include <windows.h>
+#else
+#    include <csignal>
+#    include <unistd.h>
+#endif
+
+#if defined(__has_feature)
+#    if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#        define GE_TEST_SANITIZED 1
+#    endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#    define GE_TEST_SANITIZED 1
+#endif
+
+using ge::u16;
+using ge::u32;
+using ge::u8;
+using ge::usize;
+using ge::os::Fiber;
+using ge::os::FiberStackBounds;
+using ge::os::switch_fiber;
+
+namespace {
+
+// A fiber that runs body once, then switches back for good. body gets the fiber
+// and its caller, so it can switch in between.
+struct Script {
+    Fiber caller;
+    Fiber fiber;
+    void (*body)(Script&) = nullptr;
+    void* data = nullptr;
+    int step = 0;
+
+    explicit Script(void (*run)(Script&), void* user = nullptr, usize stack_size = 64 * 1024) : body(run), data(user)
+    {
+        CHECK(caller.adopt_thread().has_value());
+        CHECK(fiber.create({.entry = &main, .user_data = this, .stack_size = stack_size, .name = "script"}).has_value());
+    }
+    void resume() { switch_fiber(caller, fiber); }
+    void yield() { switch_fiber(fiber, caller); }
+
+    [[noreturn]] static void main(void* user_data, void*)
+    {
+        auto& script = *static_cast<Script*>(user_data);
+        script.body(script);
+        for (;;) {
+            script.yield();
+        }
+    }
+};
+
+constexpr u32 kFtzDaz = 0x8040;
+constexpr u32 kMxcsrModes = 0xFFC0;  // everything but the sticky exception flags
+
+u32 mxcsr_modes()
+{
+    return static_cast<u32>(_mm_getcsr()) & kMxcsrModes;
+}
+
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+u16 x87_control()
+{
+    u16 word = 0;
+    asm volatile("fnstcw %0" : "=m"(word));
+    return word;
+}
+void set_x87_control(u16 word)
+{
+    asm volatile("fldcw %0" : : "m"(word));
+}
+#endif
+
+}  // namespace
+
+TEST_CASE("fiber: the backend has a name")
+{
+    CHECK(std::strcmp(ge::os::fiber_backend_name(), "fcontext") == 0);
+}
+
+// --- What a switch keeps ------------------------------------------------------------
+
+namespace {
+
+struct LocalsInput {
+    volatile std::uint64_t i[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    volatile double f[12] = {1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5};
+    std::uint64_t result = 0;
+};
+
+// Keeps enough values live across step() to use every callee-saved register: rbx,
+// rbp, r12-r15, and on Windows rdi, rsi and xmm6-15.
+template <class Step>
+std::uint64_t mix_locals(const LocalsInput& in, Step&& step)
+{
+    std::uint64_t i[8];
+    double f[12];
+    for (int k = 0; k < 8; ++k) {
+        i[k] = in.i[k];
+    }
+    for (int k = 0; k < 12; ++k) {
+        f[k] = in.f[k];
+    }
+    for (int round = 0; round < 100; ++round) {
+        step();
+        for (int k = 0; k < 8; ++k) {
+            i[k] = i[k] * 3 + static_cast<std::uint64_t>(k);
+        }
+        for (int k = 0; k < 12; ++k) {
+            f[k] = f[k] * 0.5 + k;
+        }
+    }
+    std::uint64_t hash = 0;
+    for (const std::uint64_t value : i) {
+        hash = hash * 31 + value;
+    }
+    for (const double value : f) {
+        std::uint64_t bits;
+        std::memcpy(&bits, &value, sizeof(bits));
+        hash = hash * 31 + bits;
+    }
+    return hash;
+}
+
+}  // namespace
+
+TEST_CASE("fiber: integer and floating-point locals survive switches")
+{
+    LocalsInput outer;
+    LocalsInput inner;
+    for (int k = 0; k < 8; ++k) {
+        inner.i[k] = static_cast<std::uint64_t>(100 + k);
+        inner.f[k] = 1000.25 + k;
+    }
+    Script script(
+        [](Script& s) {
+            auto& in = *static_cast<LocalsInput*>(s.data);
+            in.result = mix_locals(in, [&s] { s.yield(); });
+        },
+        &inner);
+    script.resume();  // from here both loops take turns, each holding live values
+    outer.result = mix_locals(outer, [&script] { script.resume(); });
+
+    CHECK(outer.result == mix_locals(outer, [] {}));
+    CHECK(inner.result == mix_locals(inner, [] {}));
+}
+
+TEST_CASE("fiber: a new fiber starts with FTZ/DAZ and default control words, whoever creates it (D10)")
+{
+    const unsigned saved = _mm_getcsr();
+    _mm_setcsr(0x1F80 | 0x6000);  // FTZ/DAZ off, round toward zero
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+    const u16 saved_x87 = x87_control();
+    set_x87_control(static_cast<u16>(saved_x87 | 0x0C00));  // round toward zero
+#endif
+
+    struct Seen {
+        u32 mxcsr = 0;
+        u16 x87 = 0;
+    } seen;
+    Script script(
+        [](Script& s) {
+            auto& out = *static_cast<Seen*>(s.data);
+            out.mxcsr = mxcsr_modes();
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+            out.x87 = x87_control();
+#endif
+        },
+        &seen);
+    script.resume();
+    const u32 creator_after = mxcsr_modes();
+
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+    const u16 creator_x87_after = x87_control();
+    set_x87_control(saved_x87);
+#    if defined(_WIN32)
+    CHECK((seen.x87 & 0x0F3F) == 0x023F);  // 53-bit precision, round to nearest
+#    else
+    CHECK((seen.x87 & 0x0F3F) == 0x033F);  // 64-bit precision, round to nearest
+#    endif
+    CHECK((creator_x87_after & 0x0C00) == 0x0C00);
+#endif
+    _mm_setcsr(saved);
+    CHECK(seen.mxcsr == (0x1F80 | kFtzDaz));
+    CHECK(creator_after == (0x1F80 | 0x6000));  // the creator keeps its own mode
+}
+
+TEST_CASE("fiber: the floating-point mode belongs to the fiber")
+{
+    const unsigned saved = _mm_getcsr();
+    struct Seen {
+        u32 after_switch = 0;
+    } seen;
+    Script script(
+        [](Script& s) {
+            _mm_setcsr(0x1F80 | 0x2000);  // round down
+            s.yield();
+            static_cast<Seen*>(s.data)->after_switch = mxcsr_modes();
+        },
+        &seen);
+    const u32 mine = mxcsr_modes();
+    script.resume();
+    const u32 mine_after = mxcsr_modes();
+    script.resume();
+    _mm_setcsr(saved);
+    CHECK(mine_after == mine);
+    CHECK(seen.after_switch == (0x1F80 | 0x2000));
+}
+
+// --- The stack ------------------------------------------------------------------------
+
+namespace {
+
+// Uses a frame of Bytes and stores its lowest address.
+template <usize Bytes>
+GE_NOINLINE void touch_frame(std::uintptr_t& lowest)
+{
+    volatile u8 frame[Bytes];
+    for (usize i = 0; i < Bytes; i += 512) {
+        frame[i] = static_cast<u8>(i);
+    }
+    lowest = reinterpret_cast<std::uintptr_t>(&frame[0]);
+}
+
+struct StackUse {
+    std::uintptr_t lowest = 0;
+    std::uintptr_t local = 0;
+    bool aligned = false;
+};
+
+}  // namespace
+
+TEST_CASE("fiber: code runs on the fiber's own stack and can use all of it")
+{
+    StackUse use;
+    Script script(
+        [](Script& s) {
+            auto& out = *static_cast<StackUse*>(s.data);
+            alignas(16) volatile u8 local[16] = {};
+            out.local = reinterpret_cast<std::uintptr_t>(&local[0]);
+            out.aligned = out.local % 16 == 0;
+            // One frame of 56 KB in a 64 KB stack: on Windows the compiler's stack
+            // probes (__chkstk) read the limits the switch put in the TIB.
+            touch_frame<56 * 1024>(out.lowest);
+        },
+        &use);
+    const FiberStackBounds bounds = script.fiber.stack_bounds();
+    const auto low = reinterpret_cast<std::uintptr_t>(bounds.low);
+    const auto high = reinterpret_cast<std::uintptr_t>(bounds.high);
+    CHECK(high - low >= 64 * 1024);
+    CHECK(low % 4096 == 0);
+
+    script.resume();
+    CHECK(use.aligned);
+#if !GE_TEST_SANITIZED  // ASan may keep locals in a fake stack elsewhere
+    CHECK(use.local >= low);
+    CHECK(use.local < high);
+    CHECK(use.lowest >= low);
+    CHECK(use.lowest < use.local);
+#endif
+    CHECK(script.caller.stack_bounds().low == nullptr);  // an adopted thread
+}
+
+TEST_CASE("fiber: stack sizes are rounded up to whole pages")
+{
+    Fiber fiber;
+    REQUIRE(fiber.create({.entry = [](void*, void*) {}, .stack_size = 20001}).has_value());
+    const FiberStackBounds bounds = fiber.stack_bounds();
+    const auto size = static_cast<usize>(static_cast<const u8*>(bounds.high) - static_cast<const u8*>(bounds.low));
+    CHECK(size >= 20001);
+    CHECK(size % 4096 == 0);
+}
+
+// --- Lifetime -------------------------------------------------------------------------
+
+TEST_CASE("fiber: fibers and adopted threads can be created again after destroy()")
+{
+    // More rounds than stacks fit in memory if destroy() leaked them (64 GB).
+    int runs = 0;
+    for (int i = 0; i < 1000; ++i) {
+        Script script([](Script& s) { ++*static_cast<int*>(s.data); }, &runs, 1024 * 1024);
+        script.resume();
+    }
+    CHECK(runs == 1000);
+
+    Fiber fiber;
+    fiber.destroy();  // empty: does nothing
+    CHECK(fiber.is_empty());
+    CHECK(fiber.stack_bounds().low == nullptr);
+    CHECK(fiber.stack_bounds().high == nullptr);
+}
+
+// --- Migration between threads ----------------------------------------------------------
+
+namespace {
+
+// Jobs that wait all the time, so they keep moving between workers. A worker hands
+// a job back only after the job's switch has finished: the rule in Fiber.h.
+struct MovingJob {
+    Fiber fiber;
+    Fiber* worker = nullptr;
+    std::atomic<bool> available{true};
+    bool finished = false;
+    int rounds = 0;
+    double value = 0;
+    int moves = 0;
+};
+
+constexpr int kRounds = 2000;
+
+[[noreturn]] void moving_job_main(void* user_data, void*)
+{
+    auto& job = *static_cast<MovingJob*>(user_data);
+    double value = 1.0;  // stays in registers and on the stack across the moves
+    const Fiber* last = job.worker;
+    for (int i = 0; i < kRounds; ++i) {
+        value = value * 0.75 + i;
+        ++job.rounds;
+        switch_fiber(job.fiber, *job.worker, &job);
+        job.moves += job.worker != last ? 1 : 0;
+        last = job.worker;
+    }
+    job.value = value;
+    job.finished = true;
+    for (;;) {
+        switch_fiber(job.fiber, *job.worker, &job);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("fiber: many fibers move between threads without losing state")
+{
+    constexpr int kJobs = 16;
+    constexpr int kWorkers = 4;
+    std::vector<MovingJob> jobs(kJobs);
+    for (MovingJob& job : jobs) {
+        REQUIRE(job.fiber.create({.entry = &moving_job_main, .user_data = &job, .name = "moving job"}).has_value());
+    }
+
+    std::atomic<int> unfinished{kJobs};
+    std::vector<std::thread> workers;
+    for (int w = 0; w < kWorkers; ++w) {
+        workers.emplace_back([&] {
+            Fiber self;
+            const bool adopted = self.adopt_thread().has_value();
+            while (adopted && unfinished.load(std::memory_order_relaxed) > 0) {
+                for (MovingJob& job : jobs) {
+                    if (!job.available.exchange(false, std::memory_order_acquire)) {
+                        continue;
+                    }
+                    job.worker = &self;
+                    auto& stopped = *static_cast<MovingJob*>(switch_fiber(self, job.fiber));
+                    if (stopped.finished) {
+                        unfinished.fetch_sub(1, std::memory_order_relaxed);
+                    } else {
+                        stopped.available.store(true, std::memory_order_release);
+                    }
+                }
+            }
+        });
+    }
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+
+    double expected = 1.0;
+    for (int i = 0; i < kRounds; ++i) {
+        expected = expected * 0.75 + i;
+    }
+    int moves = 0;
+    for (const MovingJob& job : jobs) {
+        CHECK(job.rounds == kRounds);
+        CHECK(job.value == expected);
+        moves += job.moves;
+    }
+    CHECK(moves > 0);  // otherwise the test proved nothing
+}
+
+// --- Misuse -----------------------------------------------------------------------------
+
+TEST_CASE("fiber: an entry function that returns is a fatal error in every configuration")
+{
+    const auto run = [] {
+        Fiber self;
+        Fiber fiber;
+        if (self.adopt_thread().has_value() && fiber.create({.entry = [](void*, void*) {}}).has_value()) {
+            switch_fiber(self, fiber);
+        }
+    };
+    GE_EXPECT_DEATH(run(), "a fiber's entry function returned");
+}
+
+#if GE_ENABLE_ASSERTS
+
+namespace {
+
+void empty_body(Script&) {}
+
+void switch_to_self()
+{
+    Script script(&empty_body);
+    switch_fiber(script.caller, script.caller);
+}
+
+void switch_to_empty()
+{
+    Script script(&empty_body);
+    Fiber empty;
+    switch_fiber(script.caller, empty);
+}
+
+void switch_from_suspended()
+{
+    Script script(&empty_body);
+    switch_fiber(script.fiber, script.caller);
+}
+
+// The thread's fiber is suspended (the script's fiber runs); another thread resumes it.
+void resume_adopted_elsewhere()
+{
+    Script script([](Script& s) {
+        std::thread([&s] {
+            Fiber other;
+            if (other.adopt_thread().has_value()) {
+                switch_fiber(other, s.caller);
+            }
+        }).join();
+    });
+    script.resume();
+}
+
+void destroy_running()
+{
+    Script script([](Script& s) { s.fiber.destroy(); });
+    script.resume();
+}
+
+void destroy_adopted_elsewhere()
+{
+    Script script(&empty_body);
+    std::thread([&script] { script.caller.destroy(); }).join();
+}
+
+void create_twice()
+{
+    Script script(&empty_body);
+    (void)script.fiber.create({.entry = [](void*, void*) {}}).has_value();
+}
+
+}  // namespace
+
+TEST_CASE("fiber: misuse of switch_fiber() is caught in Debug and Development")
+{
+    GE_EXPECT_DEATH(switch_to_self(), "to is running, or its last switch has not finished");
+    GE_EXPECT_DEATH(switch_to_empty(), "to is empty");
+    GE_EXPECT_DEATH(switch_from_suspended(), "from is not the running fiber");
+    GE_EXPECT_DEATH(resume_adopted_elsewhere(), "resumed on another thread");
+}
+
+TEST_CASE("fiber: misuse of create() and destroy() is caught in Debug and Development")
+{
+    GE_EXPECT_DEATH(destroy_running(), "a running fiber was destroyed");
+    GE_EXPECT_DEATH(destroy_adopted_elsewhere(), "destroyed on another thread");
+    GE_EXPECT_DEATH(create_twice(), "a fiber that is in use");
+}
+
+#endif  // GE_ENABLE_ASSERTS
+
+// --- Stack overflow (D11): the guard catches it and a handler can report it ----------------
+// Not with sanitizers, which install their own handlers.
+
+#if !GE_TEST_SANITIZED
+
+namespace {
+
+const Fiber* g_overflowing = nullptr;
+
+#    if defined(_WIN32)
+
+LONG CALLBACK report_overflow(EXCEPTION_POINTERS* info)
+{
+    if (info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
+        static const char text[] = "handler: fiber stack overflow\n";
+        DWORD written = 0;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), text, sizeof(text) - 1, &written, nullptr);
+        TerminateProcess(GetCurrentProcess(), static_cast<UINT>(ge::kAssertExitCode));
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void install_overflow_handler()
+{
+    AddVectoredExceptionHandler(1, &report_overflow);
+}
+
+#    else
+
+void report_overflow(int, siginfo_t* info, void*)
+{
+    const auto address = reinterpret_cast<std::uintptr_t>(info->si_addr);
+    const auto low = reinterpret_cast<std::uintptr_t>(g_overflowing->stack_bounds().low);
+    if (address < low && low - address <= 64 * 1024) {
+        static const char text[] = "handler: fiber stack overflow\n";
+        (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
+        _exit(ge::kAssertExitCode);
+    }
+    _exit(1);
+}
+
+void install_overflow_handler()
+{
+    // The thread start hook will give every engine thread such a stack (F5.7).
+    static u8 signal_stack[64 * 1024];
+    stack_t stack{};
+    stack.ss_sp = signal_stack;
+    stack.ss_size = sizeof(signal_stack);
+    sigaltstack(&stack, nullptr);
+    struct sigaction action {};
+    action.sa_sigaction = &report_overflow;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGSEGV, &action, nullptr);
+    sigaction(SIGBUS, &action, nullptr);
+}
+
+#    endif
+
+GE_NOINLINE int recurse(volatile int* depth)
+{
+    volatile u8 frame[256];
+    frame[0] = static_cast<u8>(*depth);
+    *depth = *depth + 1;
+    return *depth < 1'000'000 ? recurse(depth) + frame[0] : frame[0];
+}
+
+void overflow_a_fiber()
+{
+    install_overflow_handler();
+    Script script([](Script& s) {
+        volatile int depth = 0;
+        s.step = recurse(&depth);
+    });
+    g_overflowing = &script.fiber;
+    script.resume();
+}
+
+}  // namespace
+
+TEST_CASE("fiber: a stack overflow hits the guard and a handler can report it")
+{
+    GE_EXPECT_DEATH(overflow_a_fiber(), "handler: fiber stack overflow");
+}
+
+#endif
+
+// --- Windows: what the OS sees of a fiber's stack --------------------------------------------
+
+#if defined(_WIN32)
+
+namespace {
+
+struct TibFields {
+    std::uintptr_t base = 0;
+    std::uintptr_t limit = 0;
+    bool exception_handled = false;
+};
+
+const NT_TIB& tib()
+{
+    return *reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+}
+
+GE_NOINLINE bool raise_and_handle()
+{
+    __try {
+        RaiseException(0xE0000001, 0, 0, nullptr);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("fiber: Windows sees the fiber's stack, and structured exceptions work on it")
+{
+    const auto thread_base = reinterpret_cast<std::uintptr_t>(tib().StackBase);
+    TibFields fields;
+    Script script(
+        [](Script& s) {
+            auto& out = *static_cast<TibFields*>(s.data);
+            out.base = reinterpret_cast<std::uintptr_t>(tib().StackBase);
+            out.limit = reinterpret_cast<std::uintptr_t>(tib().StackLimit);
+            out.exception_handled = raise_and_handle();
+        },
+        &fields);
+    const FiberStackBounds bounds = script.fiber.stack_bounds();
+    script.resume();
+    CHECK(fields.base == reinterpret_cast<std::uintptr_t>(bounds.high));
+    CHECK(fields.limit == reinterpret_cast<std::uintptr_t>(bounds.low));
+    CHECK(fields.exception_handled);
+    CHECK(reinterpret_cast<std::uintptr_t>(tib().StackBase) == thread_base);
+}
+
+#endif

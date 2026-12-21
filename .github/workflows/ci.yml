@@ -56,6 +56,9 @@ jobs:
     env:
       # D10: the CPU-check tests run the base tests under Intel SDE (tests/build).
       GE_SDE_DIR: /opt/sde
+      # F0.5: a call stack with every UBSan finding. That a finding fails the test
+      # does not depend on this: the build uses -fno-sanitize-recover.
+      UBSAN_OPTIONS: print_stacktrace=1
     # Inside a container GitHub runs steps with sh (dash on Ubuntu) unless told
     # otherwise; the steps use bash syntax.
     defaults:

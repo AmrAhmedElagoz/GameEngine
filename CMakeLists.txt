@@ -9,8 +9,13 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # Assembly: the D11 fiber switch, the F1.6 per-fiber accessor fallback and the
 # vendored fcontext files. Enabled here because a language must be enabled in the
-# highest directory that uses it. Windows adds ASM_MASM with those tasks.
-if(NOT MSVC)
+# highest directory that uses it. clang-cl assembles .S files itself; MSVC has no
+# such mode and uses ml64 with .asm files. Not llvm-ml: it turns a label's address
+# (lea rcx, label) into a 32-bit absolute one, which cannot link into a 64-bit
+# image (seen with LLVM 22.1.8 on make_x86_64_ms_pe_masm.asm).
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    enable_language(ASM_MASM)
+else()
     enable_language(ASM)
 endif()
 
