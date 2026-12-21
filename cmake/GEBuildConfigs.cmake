@@ -19,18 +19,23 @@ else()
 endif()
 
 # Flags per configuration (decision D21). Debug keeps CMake's defaults.
-# Profile uses exactly the Shipping optimization flags plus debug info, so
-# profiles and benchmarks measure the code players run. Shipping's debug
-# symbols (split files) come with phase 1 task F0.2.
-if(MSVC)  # MSVC and clang-cl
+# Profile uses exactly the Shipping flags, so profiles and benchmarks measure
+# the code players run. Every configuration has debug info, kept in separate
+# files: PDBs on Windows; on Linux .dwo files in Debug and Development and
+# .debug files split off after linking in Profile and Shipping (ge_split_debug).
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # clang-cl: /O2 is Clang's -O2, but Linux Profile and Shipping use -O3, and
+    # D2 wants one optimizer with one meaning on both OSes (F0.2 decision).
+    set(ge_flags_development "/O2 /Ob2")
+    set(ge_flags_shipping    "/O2 /Ob2 /clang:-O3 /DNDEBUG")
+elseif(MSVC)
     set(ge_flags_development "/O2 /Ob2")
     set(ge_flags_shipping    "/O2 /Ob2 /DNDEBUG")
-    set(ge_flags_profile     "${ge_flags_shipping}")
 else()
     set(ge_flags_development "-O2 -g")
-    set(ge_flags_shipping    "-O3 -DNDEBUG")
-    set(ge_flags_profile     "${ge_flags_shipping} -g")
+    set(ge_flags_shipping    "-O3 -DNDEBUG -g")
 endif()
+set(ge_flags_profile "${ge_flags_shipping}")
 foreach(lang C CXX)
     set(CMAKE_${lang}_FLAGS_DEVELOPMENT "${ge_flags_development}" CACHE STRING "" FORCE)
     set(CMAKE_${lang}_FLAGS_PROFILE     "${ge_flags_profile}"     CACHE STRING "" FORCE)
@@ -40,12 +45,13 @@ endforeach()
 if(MSVC)
     # Policy CMP0141: MSVC-style debug info comes from this variable, not from
     # the flags, and CMake's default covers only Debug and RelWithDebInfo.
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,Development,Profile>:ProgramDatabase>")
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "ProgramDatabase")
     # /DEBUG turns /OPT:REF and /OPT:ICF off unless they are given, so Profile
-    # passes them to link like Shipping.
+    # and Shipping pass them. The PDB is a separate file; the binary keeps only
+    # its signature, which matches crash reports to symbols (D12).
     set(ge_link_development "/DEBUG /INCREMENTAL")
-    set(ge_link_profile     "/DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF")
-    set(ge_link_shipping    "/INCREMENTAL:NO")
+    set(ge_link_shipping    "/DEBUG /INCREMENTAL:NO /OPT:REF /OPT:ICF")
+    set(ge_link_profile     "${ge_link_shipping}")
 else()
     set(ge_link_development "")
     set(ge_link_profile     "")

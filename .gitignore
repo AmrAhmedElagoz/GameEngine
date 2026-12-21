@@ -38,8 +38,8 @@
 *.out
 *.app
 
-# Build directories
-[Bb]uild/
+# Build directories (root only: tests/build/ holds the build-policy tests)
+/[Bb]uild/
 [Bb]uild-*/
 cmake-build-*/
 

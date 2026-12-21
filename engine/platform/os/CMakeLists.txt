@@ -1,3 +1,9 @@
+# Third-party code owned by os (D1: each library is linked into exactly one engine
+# module): SDL3 for windows, events and input, and cpptrace (with libdwarf on
+# Linux) for stack traces. Both are private: no SDL, Win32 or POSIX type appears
+# in os's public headers (F5). cpptrace is built with exceptions and must only be
+# called through os's noexcept wrapper, whose file is compiled with exceptions (D4).
 ge_add_module(os
     LAYER platform
-    DEPS base)
+    DEPS base
+    PRIVATE_LIBS ge3p::sdl3 ge3p::cpptrace)

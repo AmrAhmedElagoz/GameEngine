@@ -1,0 +1,304 @@
+# Build-policy tests (F0.2): the compiler policy is checked by tests, so a later
+# change to the CMake files cannot silently drop a rule.
+
+# --- D4: a throw or a typeid in engine code fails to compile -------------------
+# The targets are excluded from the normal build; each test builds one and
+# passes only if the compiler's own "disabled" error appears in the output.
+foreach(case IN ITEMS throw rtti)
+    add_executable(ge_expect_fail_${case} EXCLUDE_FROM_ALL expect_fail_${case}.cpp)
+    target_link_libraries(ge_expect_fail_${case} PRIVATE ge::build_settings)
+    set_target_properties(ge_expect_fail_${case} PROPERTIES FOLDER "tests/build")
+endforeach()
+
+add_test(NAME build.no_exceptions
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_throw)
+set_tests_properties(build.no_exceptions PROPERTIES
+    LABELS "build"
+    # Clang/clang-cl: "cannot use 'try' with exceptions disabled";
+    # GCC: "exception handling disabled"; MSVC: C4530 (an error through /we4530).
+    # FAIL guards against a pass on an unrelated message after a successful build.
+    PASS_REGULAR_EXPRESSION "exceptions disabled|exception handling disabled|C4530"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
+
+add_test(NAME build.no_rtti
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_rtti)
+set_tests_properties(build.no_rtti PROPERTIES
+    LABELS "build"
+    # Clang/clang-cl: "use of typeid requires -frtti"; GCC: "cannot use 'typeid'
+    # with '-fno-rtti'"; MSVC: C4541 (an error through /we4541).
+    PASS_REGULAR_EXPRESSION "-fno-rtti|-frtti|C4541"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
+
+# --- D13: a function a shared library does not export cannot be linked --------
+# Hidden visibility makes Linux behave like a Windows DLL, so a missing GE_*_API
+# fails on both OSes. The library is shared in every build, so this is checked
+# in the static build too. The test passes only on the linker's own error.
+add_library(ge_test_export_lib SHARED EXCLUDE_FROM_ALL missing_export/lib.cpp)
+generate_export_header(ge_test_export_lib
+    BASE_NAME GE_TEST_EXPORT
+    EXPORT_MACRO_NAME GE_TEST_EXPORT_API
+    EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/generated/include/ge_test_export/api.h")
+target_include_directories(ge_test_export_lib PUBLIC "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+target_link_libraries(ge_test_export_lib PRIVATE ge::build_settings)
+add_executable(ge_expect_fail_missing_export EXCLUDE_FROM_ALL missing_export/main.cpp)
+target_link_libraries(ge_expect_fail_missing_export PRIVATE ge_test_export_lib ge::build_settings)
+set_target_properties(ge_test_export_lib ge_expect_fail_missing_export PROPERTIES FOLDER "tests/build")
+
+add_test(NAME build.missing_export
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_missing_export)
+set_tests_properties(build.missing_export PROPERTIES
+    LABELS "build"
+    # lld / lld-link: "undefined symbol: ge_test_hidden_fn"; GNU ld: "undefined
+    # reference to `ge_test_hidden_fn'"; MSVC link: "unresolved external symbol
+    # ge_test_hidden_fn". The exported function must not be reported.
+    PASS_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_hidden_fn"
+    FAIL_REGULAR_EXPRESSION "(undefined|unresolved)[^\n]*ge_test_exported_fn")
+
+# --- D4, F1.3: discarding a Result does not compile --------------------------------
+add_executable(ge_expect_fail_nodiscard EXCLUDE_FROM_ALL expect_fail_nodiscard.cpp)
+target_link_libraries(ge_expect_fail_nodiscard PRIVATE ge::base ge::build_settings)
+set_target_properties(ge_expect_fail_nodiscard PROPERTIES FOLDER "tests/build")
+add_test(NAME build.result_nodiscard
+    COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ge_expect_fail_nodiscard)
+set_tests_properties(build.result_nodiscard PROPERTIES
+    LABELS "build"
+    # Clang: "ignoring return value of type 'Result<int>' declared with 'nodiscard'
+    # attribute [-Werror,-Wunused-value]"; GCC: "... [-Werror=unused-result]";
+    # MSVC: C4834 (an error by /we4834).
+    PASS_REGULAR_EXPRESSION "Werror,-Wunused-(result|value)|Werror=unused-(result|value)|C4834"
+    FAIL_REGULAR_EXPRESSION "Linking CXX executable")
+
+# --- D10: the CPU check under Intel SDE -----------------------------------------
+# Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no
+# AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code
+# runs (SDE reports an invalid opcode otherwise). Haswell (-hsw) is the first
+# x86-64-v3 CPU: everything must pass there.
+find_program(GE_SDE_EXECUTABLE NAMES sde64 sde
+    HINTS "$ENV{GE_SDE_DIR}" "$ENV{HOME}/.cache/ge-tools/sde-10.17.0"
+    DOC "Intel SDE (cmake/toolchain.json), for the D10 CPU-check tests")
+# Not when cross-compiling: the SDE found on the host cannot run the target's binaries.
+if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME build.cpu_check_sde_without_avx2
+        COMMAND ${GE_SDE_EXECUTABLE} -snb -- $<TARGET_FILE:ge_test_base>)
+    # TIMEOUT: a run takes about a second, so a hang fails in two minutes instead
+    # of blocking the job (ctest kills the whole process tree).
+    set_tests_properties(build.cpu_check_sde_without_avx2 PROPERTIES
+        LABELS "build;sde"
+        TIMEOUT 120
+        PASS_REGULAR_EXPRESSION "This CPU is missing:.* AVX2"
+        FAIL_REGULAR_EXPRESSION "invalid opcode|SDE ERROR|test cases:")
+    add_test(NAME build.cpu_check_sde_haswell
+        COMMAND ${GE_SDE_EXECUTABLE} -hsw -- $<TARGET_FILE:ge_test_base>)
+    # PASS needs doctest's own success line: a crash or a sanitizer abort under
+    # emulation must not count as a pass.
+    set_tests_properties(build.cpu_check_sde_haswell PROPERTIES
+        LABELS "build;sde"
+        TIMEOUT 120
+        PASS_REGULAR_EXPRESSION "Status: SUCCESS"
+        FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+    # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
+    # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
+    # engine) running inside the same process: an intermittent hang that a
+    # timeout cannot end, because the stopped process never receives the signal.
+    # Leaks are still checked by unit.base, which runs the same binary without SDE.
+    if("address" IN_LIST GE_SANITIZERS)
+        set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
+            PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+    endif()
+elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
+    message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
+endif()
+
+# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24) --------------------------------
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    set(static_libstdcxx 1)
+    if(GE_SHARED_LIBS OR GE_SANITIZERS)
+        set(static_libstdcxx 0)
+    endif()
+    # llvm-nm reads ThinLTO bitcode; GNU nm cannot without the LTO plugin.
+    find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${CMAKE_CXX_COMPILER}/..")
+    set(nm_tool "${CMAKE_NM}")
+    if(GE_LLVM_NM)
+        set(nm_tool "${GE_LLVM_NM}")
+    endif()
+    set(mimalloc_args "")
+    if(GE_ALLOCATOR STREQUAL "mimalloc")
+        # Only then is mimalloc linked (and built); the target always exists.
+        set(mimalloc_args --mimalloc-lib $<TARGET_FILE:ge3p::mimalloc>)
+    endif()
+    set(clang 0)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(clang 1)
+    endif()
+    set(cpptrace_args "")
+    if(TARGET ge_test_third_party)
+        set(cpptrace_args --cpptrace-binary $<TARGET_FILE:ge_test_third_party>)
+    endif()
+    add_test(NAME build.binary_policy
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_binary_policy.py
+            --config $<CONFIG>
+            --binary $<TARGET_FILE:ge_test_base>
+            --base-lib $<TARGET_FILE:ge_base>
+            --cpu-check-obj $<TARGET_OBJECTS:ge_base_baseline>
+            --test-main-lib $<TARGET_FILE:ge_test_main>
+            --objdump ${CMAKE_OBJDUMP}
+            --readelf ${CMAKE_READELF}
+            --static-libstdcxx ${static_libstdcxx}
+            --clang ${clang}
+            --nm ${nm_tool}
+            ${mimalloc_args}
+            ${cpptrace_args})
+    set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
+
+    # D1, D13, R16: one copy of each library per process, and operator new/delete
+    # exported by every engine module (shared build only).
+    if(GE_SHARED_LIBS)
+        add_test(NAME build.shared_build
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_shared_build.py
+                --readelf ${CMAKE_READELF}
+                --nm ${nm_tool}
+                --executable $<TARGET_FILE:ge_test_base>
+                --executable $<TARGET_FILE:ge_test_third_party>)
+        set_tests_properties(build.shared_build PROPERTIES LABELS "build")
+    endif()
+endif()
+
+# Python checks name the interpreter by path, not as the Python3::Interpreter
+# target: when cross-compiling, CMake would run a target through the emulator
+# (Wine), which cannot run the host's Python.
+
+# --- F1.1: every public engine header compiles on its own ------------------------
+# One generated file per header, each including only that header, built as part
+# of the normal build (an OBJECT library). A header that relies on an include
+# made by another header fails to compile here. Unity builds stay off: they
+# would put the files together and hide exactly this.
+find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+get_property(ge_modules GLOBAL PROPERTY GE_MODULES)
+set(header_checks "")
+set(header_check_modules "")
+foreach(module IN LISTS ge_modules)
+    get_property(module_dir GLOBAL PROPERTY GE_MODULE_DIR_${module})
+    file(GLOB_RECURSE module_headers CONFIGURE_DEPENDS RELATIVE "${module_dir}/include"
+        "${module_dir}/include/*.h" "${module_dir}/include/*.hpp")
+    foreach(header IN LISTS module_headers)
+        string(MAKE_C_IDENTIFIER "${header}" id)
+        set(out "${CMAKE_CURRENT_BINARY_DIR}/header_check/${id}.cpp")
+        file(CONFIGURE OUTPUT "${out}"
+            CONTENT "// Generated by tests/build/CMakeLists.txt: ${header} must compile on its own (F1.1).\n#include \"${header}\"\n")
+        list(APPEND header_checks "${out}")
+    endforeach()
+    if(module_headers)
+        list(APPEND header_check_modules ge::${module})
+    endif()
+endforeach()
+if(header_checks)
+    add_library(ge_check_headers OBJECT ${header_checks})
+    target_link_libraries(ge_check_headers PRIVATE ${header_check_modules} ge::build_settings)
+    set_target_properties(ge_check_headers PROPERTIES UNITY_BUILD OFF FOLDER "tests/build")
+endif()
+
+# --- D19: base's header policy (temporary, until scripts/check_source.py) ---------
+add_test(NAME build.header_policy
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_header_policy.py
+        --base-dir ${PROJECT_SOURCE_DIR}/engine/core/base)
+set_tests_properties(build.header_policy PROPERTIES LABELS "build")
+
+# --- D19: ge::move, ge::forward and the other utilities cost no call in Debug ----
+# The object is built in every configuration; its symbols are checked in Debug
+# and Development (Profile and Shipping objects are LTO bitcode). MSVC's /Od
+# ignores __forceinline, so there only move and forward, which are
+# [[msvc::intrinsic]], are expected inline in Debug.
+add_library(ge_check_utility_inline OBJECT inline_check/utility_inline.cpp)
+target_link_libraries(ge_check_utility_inline PRIVATE ge::base ge::build_settings)
+set_target_properties(ge_check_utility_inline PROPERTIES UNITY_BUILD OFF FOLDER "tests/build")
+
+get_filename_component(compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    find_program(GE_SYMBOL_TOOL NAMES dumpbin HINTS "${compiler_dir}")
+else()
+    find_program(GE_SYMBOL_TOOL NAMES llvm-nm-22 llvm-nm HINTS "${compiler_dir}" /usr/lib/llvm-22/bin)
+    if(NOT GE_SYMBOL_TOOL)
+        set(GE_SYMBOL_TOOL "${CMAKE_NM}")
+    endif()
+endif()
+set(inline_all "move;forward;swap;min;max;bit_cast")
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(inline_functions "$<IF:$<CONFIG:Debug>,move$<SEMICOLON>forward,${inline_all}>")
+else()
+    set(inline_functions "${inline_all}")
+endif()
+if(GE_SYMBOL_TOOL)
+    add_test(NAME build.utility_inlined
+        CONFIGURATIONS Debug Development
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_inlined.py
+            --tool ${GE_SYMBOL_TOOL}
+            --object $<TARGET_OBJECTS:ge_check_utility_inline>
+            "--functions=${inline_functions}")
+    set_tests_properties(build.utility_inlined PROPERTIES LABELS "build")
+else()
+    message(STATUS "GE: no symbol tool (llvm-nm, nm or dumpbin) found, build.utility_inlined is skipped")
+endif()
+
+# --- F1.6, R15: a tag lookup on the inline accessor path contains no call --------
+# Disassembles ge_test_tag_lookup (tests/unit/base/fiber_context_test.cpp). On
+# Linux in the linked ge_test_base, every configuration (ThinLTO included). On
+# clang-cl in the objects, Debug and Development (Windows executables carry no
+# symbol table; Profile and Shipping objects are bitcode). Not on the call path
+# (MSVC, shared builds), which calls by design, nor in sanitizer builds, whose
+# instrumentation adds calls (__ubsan_handle_*, __tsan_*).
+if(NOT GE_FIBER_CONTEXT_ACCESS STREQUAL "call" AND NOT GE_SANITIZERS AND TARGET ge_test_base)
+    find_program(GE_LLVM_OBJDUMP NAMES llvm-objdump-22 llvm-objdump HINTS "${compiler_dir}" /usr/lib/llvm-22/bin)
+    set(objdump_tool "${GE_LLVM_OBJDUMP}")
+    if(NOT objdump_tool)
+        set(objdump_tool "${CMAKE_OBJDUMP}")
+    endif()
+    if(GE_FIBER_CONTEXT_ACCESS STREQUAL "sysv" AND objdump_tool)
+        add_test(NAME build.fiber_context_no_call
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_no_call.py
+                --objdump ${objdump_tool} --symbol ge_test_tag_lookup --expect "%fs"
+                $<TARGET_FILE:ge_test_base>)
+        set_tests_properties(build.fiber_context_no_call PROPERTIES LABELS "build")
+    elseif(GE_FIBER_CONTEXT_ACCESS STREQUAL "win64" AND GE_LLVM_OBJDUMP)
+        add_test(NAME build.fiber_context_no_call
+            CONFIGURATIONS Debug Development
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_no_call.py
+                --objdump ${GE_LLVM_OBJDUMP} --symbol ge_test_tag_lookup --expect "%gs:0x58"
+                $<TARGET_OBJECTS:ge_test_base>
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(build.fiber_context_no_call PROPERTIES LABELS "build")
+    endif()
+endif()
+
+# --- F1.6, R15: the out-of-line accessor stays out of sight of its callers ------
+# ge_fiber_context_get / _set are safe only while compiled without LTO and never
+# inlined (NO_LTO_SOURCES). Every build: the nolto objects must be native code.
+# Linux: the probe ge_test_out_of_line_read must call the function in the linked
+# ge_test_base, every configuration; clang-cl: in the objects, Debug and
+# Development. MSVC: the objects only (no objdump).
+if(TARGET ge_base_nolto AND TARGET ge_test_base)
+    if(NOT GE_LLVM_OBJDUMP)
+        find_program(GE_LLVM_OBJDUMP NAMES llvm-objdump-22 llvm-objdump HINTS "${compiler_dir}" /usr/lib/llvm-22/bin)
+    endif()
+    set(opaque_args --nolto-objects $<TARGET_OBJECTS:ge_base_nolto>)
+    set(opaque_configs "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (GE_LLVM_OBJDUMP OR CMAKE_OBJDUMP))
+        set(tool "${GE_LLVM_OBJDUMP}")
+        if(NOT tool)
+            set(tool "${CMAKE_OBJDUMP}")
+        endif()
+        list(APPEND opaque_args --objdump ${tool} --binary $<TARGET_FILE:ge_test_base>)
+    elseif(GE_COMPILER_CLANG_CL AND GE_LLVM_OBJDUMP)
+        # The object check for the call needs native objects: Debug, Development.
+        add_test(NAME build.fiber_context_call_opaque_objects
+            CONFIGURATIONS Debug Development
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_opaque_call.py
+                ${opaque_args} --objdump ${GE_LLVM_OBJDUMP} --binary $<TARGET_OBJECTS:ge_test_base>
+            COMMAND_EXPAND_LISTS)
+        set_tests_properties(build.fiber_context_call_opaque_objects PROPERTIES LABELS "build")
+    endif()
+    add_test(NAME build.fiber_context_call_opaque
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_opaque_call.py ${opaque_args}
+        COMMAND_EXPAND_LISTS)
+    set_tests_properties(build.fiber_context_call_opaque PROPERTIES LABELS "build")
+endif()

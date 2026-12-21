@@ -14,7 +14,11 @@
   "cmake_ci": "3.31.0",
   "python_minimum": "3.10",
   "intel_sde": {
-    "version": null,
-    "_comment": "Pinned in F0.2 when the D10 CPU-check test is added; license accepted by the phase owner on 2026-12-20."
+    "version": "10.17.0",
+    "linux_kit": "https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz",
+    "linux_sha256": "3e09681a4580a9385fb9446b949797ac2a36478aa0af6486ccab96481361035c",
+    "windows_kit": "https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-win.tar.xz",
+    "windows_sha256": "5a05e671bee9fbc9fd834078d014ff63f97915e13eab4d42ae8ba2c99dfe6f82",
+    "_comment": "D10 CPU-check test (F0.2). License accepted by the phase owner on 2026-12-20. Download with a browser User-Agent: Intel's servers refuse the default one. Locally the kit is unpacked outside the repo; point CMake at it with GE_SDE_EXECUTABLE or the GE_SDE_DIR environment variable."
   }
 }
