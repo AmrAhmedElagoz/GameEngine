@@ -38,9 +38,10 @@ namespace ge::os {
 // Sleeps if value still equals expected; returns at once if it does not.
 GE_OS_API void futex_wait(const std::atomic<u32>& value, u32 expected) noexcept;
 
-// The same with a time limit. Returns false only if the time ran out. The limit is
-// coarse: Windows rounds it up to whole milliseconds and wakes on a timer tick,
-// which can be 16 ms apart. For precise waits, see F5.9.
+// The same with a time limit. Returns false only if the time ran out, and never
+// before. The limit is coarse: Windows rounds it up to whole milliseconds and wakes
+// on a timer tick, which can be 16 ms apart, so it can run late. For precise waits,
+// see F5.9.
 GE_OS_API bool futex_wait_for(const std::atomic<u32>& value, u32 expected, u64 timeout_ns) noexcept;
 
 // Wakes up to count of the threads waiting on value. Uses only the address and never
