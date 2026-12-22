@@ -13,6 +13,13 @@
   "cmake_minimum": "3.28",
   "cmake_ci": "3.31.0",
   "python_minimum": "3.10",
+  "sccache": {
+    "version": "0.21.0",
+    "linux_archive": "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz",
+    "linux_sha256": "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80",
+    "windows_archive": "https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-pc-windows-msvc.zip",
+    "windows_sha256": "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34"
+  },
   "intel_sde": {
     "version": "10.17.0",
     "linux_kit": "https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz",

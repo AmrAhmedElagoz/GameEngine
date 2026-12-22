@@ -1,27 +1,34 @@
-# Build and test on every push and pull request.
+# Build and test on every push and pull request, plus a nightly job.
 #
-# ---------------------------------------------------------------------------
-# NOTE FOR JOHN (owner of F0.4 CI and F0.5 sanitizer jobs): this is a MINIMAL
-# workflow, written by stream A (Amr) on 2026-12-20 so every push builds and
-# runs the unit tests on both OSes from the first commit. It is yours to extend.
-# Still missing from F0.4/F0.5:
-#   - the shared-library entry (F0.3), unity + one non-unity entry (D25),
-#     Ubuntu 24.04 / 26.04 test runs, the cross-OS checksum and SDE jobs, the
-#     nightly v2 build, sccache and dependency caching, warnings as errors;
-#   - self-hosted reference runners (D17), which never run fork builds.
+# Owner: stream B (F0.4 CI, F0.5 sanitizer jobs). First version by stream A, 2026-12-20.
+#
+# Every entry builds the engine modules as unity builds with warnings as errors,
+# except one non-unity entry (linux-clang Debug): a unity build hides an include
+# that is missing in a .cpp file (D25).
+#
+# Compiled files are cached with sccache (D25): one cache per entry, restored from
+# the newest earlier run and saved under the commit. "Compiler cache statistics" in
+# each job shows the hits.
+#
+# Still missing from F0.4: the cross-OS checksum job (needs F7.3), which the nightly
+# v2 build then runs too. Self-hosted reference runners (D17) come later and never
+# run builds from forks.
+#
 # Toolchain versions come from cmake/toolchain.json; the job fails if the
 # installed compiler reports a different version (D2).
-# ---------------------------------------------------------------------------
 
 name: CI
 
 on:
   push:
   pull_request:
-  workflow_dispatch:
+  workflow_dispatch:       # runs everything, the nightly job included
+  schedule:
+    - cron: "17 2 * * *"   # nightly, 02:17 UTC; GitHub runs it on the default branch only
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # With the event, so that a push and the nightly run do not cancel each other.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,6 +37,7 @@ permissions:
 jobs:
   linux:
     name: linux ${{ matrix.preset }} ${{ matrix.config }}
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 60   # a hung test fails the job instead of holding the runner for 6 h
     # D2: Linux binaries are built in an Ubuntu 22.04 container with libstdc++ 12.
@@ -43,25 +51,37 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { compiler: clang, preset: linux-clang, config: Debug }
-          - { compiler: clang, preset: linux-clang, config: Development }
+          # Defaults: unity ON, warnings_as_errors ON, baseline v3.
+          # D25: the one non-unity entry; every other entry is a unity build.
+          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF", warnings_as_errors: "ON", baseline: v3 }
+          # newer_ubuntu: the unit tests also run on newer Ubuntus (job newer-ubuntu).
+          - { compiler: clang, preset: linux-clang, config: Development, newer_ubuntu: true }
           - { compiler: clang, preset: linux-clang, config: Profile }
-          - { compiler: clang, preset: linux-clang, config: Shipping }
+          - { compiler: clang, preset: linux-clang, config: Shipping, newer_ubuntu: true }
           - { compiler: gcc, preset: linux-gcc, config: Development }
           # F0.5: sanitizer builds (Clang presets, R10); allocator forced to system (D20).
           - { compiler: clang, preset: linux-clang-asan, config: Debug }
           - { compiler: clang, preset: linux-clang-tsan, config: Debug, container_options: "--security-opt seccomp=unconfined" }
           # F0.3 / D13: the shared-library build (one copy of each library, R16).
           - { compiler: clang, preset: linux-clang-shared, config: Development }
-    env:
+    env: &linux-env
       # D10: the CPU-check tests run the base tests under Intel SDE (tests/build).
       GE_SDE_DIR: /opt/sde
+      # D25. A full build takes about 50 MB; the limit drops files no build uses anymore.
+      GE_SCCACHE_DIR: /opt/sccache
+      SCCACHE_DIR: /opt/sccache-cache
+      SCCACHE_CACHE_SIZE: 200M
+      SCCACHE_IDLE_TIMEOUT: "0"             # the server runs until the job stops it
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"   # a server problem costs time, not the build
+      # F0.5: a call stack with every UBSan finding. That a finding fails the test
+      # does not depend on this: the build uses -fno-sanitize-recover.
+      UBSAN_OPTIONS: print_stacktrace=1
     # Inside a container GitHub runs steps with sh (dash on Ubuntu) unless told
     # otherwise; the steps use bash syntax.
-    defaults:
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &linux-steps
       - name: Install base packages
         run: |
           apt-get update
@@ -114,6 +134,21 @@ jobs:
           echo "$sha  /tmp/sde.tar.xz" | sha256sum -c -
           mkdir -p /opt/sde && tar -xJf /tmp/sde.tar.xz -C /opt/sde --strip-components=1
 
+      - name: Install sccache (pinned in cmake/toolchain.json)
+        run: |
+          read -r url sha <<< "$(python3 -c "import json; s=json.load(open('cmake/toolchain.json'))['sccache']; print(s['linux_archive'], s['linux_sha256'])")"
+          curl -fsSL --retry 3 "$url" -o /tmp/sccache.tgz
+          echo "$sha  /tmp/sccache.tgz" | sha256sum -c -
+          mkdir -p "$GE_SCCACHE_DIR" && tar -xzf /tmp/sccache.tgz -C "$GE_SCCACHE_DIR" --strip-components=1
+
+      - name: Restore the compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/sccache-cache
+          key: sccache-${{ matrix.preset }}-${{ matrix.config }}-${{ matrix.baseline || 'v3' }}-${{ github.sha }}
+          restore-keys: sccache-${{ matrix.preset }}-${{ matrix.config }}-${{ matrix.baseline || 'v3' }}-
+
       - name: Check the toolchain against cmake/toolchain.json
         run: |
           python3 - <<'EOF'
@@ -157,18 +192,117 @@ jobs:
           python3 scripts/deps.py notices --check
 
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        run: |
+          cmake --preset ${{ matrix.preset }} \
+            -DGE_UNITY_BUILD=${{ matrix.unity || 'ON' }} -DGE_SCCACHE=ON \
+            -DGE_WARNINGS_AS_ERRORS=${{ matrix.warnings_as_errors || 'ON' }} \
+            -DGE_CPU_BASELINE=${{ matrix.baseline || 'v3' }}
 
+      # Started here, not by the first compile, so that no build or test waits for
+      # output from a server that stays open.
+      - name: Start the compiler cache
+        run: $GE_SCCACHE_DIR/sccache --start-server
+
+      # -k 0: keep going after an error, so one run shows every failing file.
       - name: Build
-        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+        id: build
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }} -- -k 0
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' }}
+        run: $GE_SCCACHE_DIR/sccache --show-stats
 
       # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
       # test instead of holding the runner (tests/build sets 120 s for SDE).
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
+      # Saved after failed tests or a failed build too: what did compile is still
+      # good. Stopping the server first makes sure every file is written.
+      - name: Stop the compiler cache
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' }}
+        run: $GE_SCCACHE_DIR/sccache --stop-server > /dev/null
+
+      - name: Save the compiler cache
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' && steps.compiler-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/sccache-cache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+
+      # A tar file, because artifacts lose the executable bit. With the .dwo files:
+      # the cpptrace test reads its own debug info. The .debug files are symbols, not programs.
+      - name: Pack the unit tests for newer Ubuntus
+        if: matrix.newer_ubuntu
+        run: |
+          find build/${{ matrix.preset }}/tests/unit -path "*/${{ matrix.config }}/*" -type f \
+            \( -name 'ge_test_*' ! -name '*.debug' -o -name '*.dwo' \) -print0 | tar -czf unit-tests.tar.gz --null -T -
+
+      - name: Upload the unit tests
+        if: matrix.newer_ubuntu
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-tests-${{ matrix.config }}
+          path: unit-tests.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  # D2: the binaries built on Ubuntu 22.04 must run on the newer releases. The
+  # containers are bare on purpose: a player's machine has no compiler either.
+  newer-ubuntu:
+    name: ubuntu ${{ matrix.ubuntu }} ${{ matrix.config }}
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: ubuntu:${{ matrix.ubuntu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["24.04", "26.04"]
+        config: [Development, Shipping]
+    defaults: *bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unit-tests-${{ matrix.config }}
+
+      - name: Run the unit tests
+        run: |
+          grep PRETTY_NAME /etc/os-release
+          tar -xzf unit-tests.tar.gz
+          mapfile -t tests < <(find build -type f -name 'ge_test_*' -executable | sort)
+          if [ ${#tests[@]} -eq 0 ]; then echo "no tests in the archive"; exit 1; fi
+          status=0
+          for t in "${tests[@]}"; do
+            echo "== $t"
+            timeout 300 "$t" || { echo "FAILED: $t"; status=1; }
+          done
+          exit $status
+
+  # R7: the engine also builds for CPUs without AVX2 (GE_CPU_BASELINE=v2). The unit
+  # tests run on an emulated 2008 CPU as well (tests/build).
+  nightly:
+    name: nightly ${{ matrix.preset }} ${{ matrix.baseline }} ${{ matrix.config }}
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ubuntu:22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Warnings as errors are off: the v2 build has two unused-code warnings in
+          # base's cpu_check.cpp. Turn them on once those are fixed.
+          - { compiler: clang, preset: linux-clang, config: Development, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
+          - { compiler: clang, preset: linux-clang, config: Shipping, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
+    env: *linux-env
+    defaults: *bash
+    steps: *linux-steps
+
   windows:
     name: windows ${{ matrix.preset }} ${{ matrix.config }}
+    if: github.event_name != 'schedule'
     runs-on: windows-2022
     timeout-minutes: 60   # a hung test fails the job instead of holding the runner for 6 h
     strategy:
@@ -183,6 +317,12 @@ jobs:
           - { compiler: clang-cl, preset: windows-clang-cl-shared, config: Development }
     env:
       GE_SDE_DIR: C:\SDE
+      # D25, as in the linux job.
+      GE_SCCACHE_DIR: C:\sccache
+      SCCACHE_DIR: C:\sccache-cache
+      SCCACHE_CACHE_SIZE: 200M
+      SCCACHE_IDLE_TIMEOUT: "0"
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -231,6 +371,26 @@ jobs:
           $root = Get-ChildItem "$env:RUNNER_TEMP\sde" -Directory | Select-Object -First 1
           Move-Item $root.FullName C:\SDE
 
+      - name: Install sccache (pinned in cmake/toolchain.json)
+        shell: pwsh
+        run: |
+          $sc = (Get-Content cmake/toolchain.json -Raw | ConvertFrom-Json).sccache
+          $zip = "$env:RUNNER_TEMP\sccache.zip"
+          Invoke-WebRequest -Uri $sc.windows_archive -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 5
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $sc.windows_sha256) { throw "sccache hash mismatch: $got" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\sccache"
+          $root = Get-ChildItem "$env:RUNNER_TEMP\sccache" -Directory | Select-Object -First 1
+          Move-Item $root.FullName $env:GE_SCCACHE_DIR
+
+      - name: Restore the compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\sccache-cache
+          key: sccache-${{ matrix.preset }}-${{ matrix.config }}-${{ github.sha }}
+          restore-keys: sccache-${{ matrix.preset }}-${{ matrix.config }}-
+
       - name: Set up the MSVC developer environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
         with:
@@ -268,18 +428,51 @@ jobs:
         run: |
           if ("${{ matrix.compiler }}" -eq "clang-cl") {
             cmake --preset ${{ matrix.preset }} `
+              -DGE_UNITY_BUILD=ON -DGE_WARNINGS_AS_ERRORS=ON -DGE_SCCACHE=ON `
               -DCMAKE_C_COMPILER=C:/LLVM/bin/clang-cl.exe `
               -DCMAKE_CXX_COMPILER=C:/LLVM/bin/clang-cl.exe `
               -DCMAKE_LINKER=C:/LLVM/bin/lld-link.exe `
               -DCMAKE_AR=C:/LLVM/bin/llvm-lib.exe
           } else {
-            cmake --preset ${{ matrix.preset }}
+            cmake --preset ${{ matrix.preset }} -DGE_UNITY_BUILD=ON -DGE_WARNINGS_AS_ERRORS=ON -DGE_SCCACHE=ON
           }
 
+      - name: Start the compiler cache
+        shell: pwsh
+        run: '& "$env:GE_SCCACHE_DIR\sccache.exe" --start-server'
+
+      # -k 0: keep going after an error, so one run shows every failing file.
       - name: Build
-        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
+        id: build
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }} -- -k 0
+
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' }}
+        shell: pwsh
+        run: '& "$env:GE_SCCACHE_DIR\sccache.exe" --show-stats'
 
       # --timeout caps tests that set no TIMEOUT of their own, so a hang fails the
       # test instead of holding the runner (tests/build sets 120 s for SDE).
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
+
+      # F5.7: the only real Windows the lock benchmark runs on. Mutex became an SRWLOCK
+      # here from these numbers; now the step shows what the call through os costs and
+      # how SpinLock compares. The numbers go to this step's log; they never fail the
+      # job, because a shared runner's timings are noisy.
+      - name: Lock benchmark (Mutex against SRWLOCK)
+        if: matrix.config == 'Shipping'
+        run: build/${{ matrix.preset }}/tests/performance/Shipping/ge_bench_os_locks.exe
+        continue-on-error: true
+
+      - name: Stop the compiler cache
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' }}
+        shell: pwsh
+        run: '& "$env:GE_SCCACHE_DIR\sccache.exe" --stop-server | Out-Null'
+
+      - name: Save the compiler cache
+        if: ${{ !cancelled() && steps.build.conclusion != 'skipped' && steps.compiler-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:\sccache-cache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}

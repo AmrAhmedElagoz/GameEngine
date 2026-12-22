@@ -78,11 +78,15 @@
       "repo": "https://github.com/boostorg/context",
       "commit": "ced46ff30bef5f347ab35a16eed5183dfa2db3a5",
       "spdx": "BSL-1.0",
-      "owner_module": "ge_os (fallback fiber backend, D11); tests",
-      "used_for": "fcontext x86-64 System V assembly only; LICENSE_1_0.txt from boostorg/boost at boost-1.93.0 (7b29ce9925907d4aa7c464f17207b49dd1c02d76)",
+      "owner_module": "ge_os (fcontext fiber backend, D11); tests",
+      "used_for": "fcontext x86-64 assembly only: System V, and Windows for clang-cl (clang_gas) and MSVC (masm); LICENSE_1_0.txt from boostorg/boost at boost-1.93.0 (7b29ce9925907d4aa7c464f17207b49dd1c02d76)",
       "files": {
         "LICENSE_1_0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "asm/jump_x86_64_ms_pe_clang_gas.S": "ca90fad858902ef92bb60d0da2976524ec8800434249449f5e21d981fc0f2f31",
+        "asm/jump_x86_64_ms_pe_masm.asm": "5c761f01100358473196d9d0d1460ec4dec6029ad1c21736f5763777495180da",
         "asm/jump_x86_64_sysv_elf_gas.S": "560c7fa5b5c4476999e50e54a6b14efaddb7c7f42a8de8165cd1336c71c93ef0",
+        "asm/make_x86_64_ms_pe_clang_gas.S": "da8b321a6fdec563053913a17c0d8f635fc7aeb25276911bdf690a91ead84594",
+        "asm/make_x86_64_ms_pe_masm.asm": "d011c52e25571c646cb317cd184294d1b7b3cb7bd48eb8ba7519e2cf3186bcb9",
         "asm/make_x86_64_sysv_elf_gas.S": "822eb4db4451d54af7c1bf4f66c193c166d01264e12c3d67f8a89beaf7839738",
         "asm/ontop_x86_64_sysv_elf_gas.S": "9f8d3ee83caf715cb2457f1612bfa852efda6966968007efe5e15d5f4517b2bc"
       },

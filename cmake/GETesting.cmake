@@ -1,8 +1,8 @@
 # Test helpers.
 #
 # ---------------------------------------------------------------------------
-# NOTE FOR JANE (owner of F0.7, the test harness): this is a MINIMAL version,
-# written by stream A (Amr) on 2026-12-20 so the F0-F2 work can be tested from
+# NOTE FOR STREAM C (owner of F0.7, the test harness): this is a MINIMAL version,
+# written by stream A on 2026-12-20 so the F0-F2 work can be tested from
 # its first commit. It is yours to replace or extend; keep ge_add_test()'s
 # signature or update its callers.
 # Added by stream A for F1.2 (2026-12-20), first versions, also yours:
@@ -63,6 +63,11 @@ function(ge_add_test name)
         target_sources(${target} PRIVATE $<TARGET_OBJECTS:${target}_exceptions>)
     endif()
     set_target_properties(${target} PROPERTIES FOLDER "tests/unit")
+    if(GE_COMPILER_MSVC)
+        # C4702 "unreachable code": the statement of a GE_EXPECT_DEATH is meant
+        # never to return, so the macro's code after it is unreachable by design.
+        target_compile_options(${target} PRIVATE /wd4702)
+    endif()
     _ge_link_runtime(${target})   # D20, R16: tests run on the engine's operator new
     ge_split_debug(${target})
 

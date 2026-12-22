@@ -1,6 +1,6 @@
 # Unit tests of ge_base. A CMakeLists.txt of its own because the fiber migration
 # test (F1.6) needs a test-only fiber: the vendored Boost.Context fcontext on
-# Linux, Win32 fibers on Windows. Sanitizer builds skip that test: the bare
+# Linux, Win32 fibers on Windows (which links fcontext too, unused). Sanitizer builds skip that test: the bare
 # switch has no ASan/TSan annotations (the engine's switch gets them, D11).
 set(libs "")
 if(TARGET ge3p::fcontext)

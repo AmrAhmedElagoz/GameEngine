@@ -45,7 +45,10 @@ endforeach()
 if(MSVC)
     # Policy CMP0141: MSVC-style debug info comes from this variable, not from
     # the flags, and CMake's default covers only Debug and RelWithDebInfo.
-    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "ProgramDatabase")
+    # Embedded (/Z7): each object file carries its own debug info, and the linker
+    # writes the same PDB from it. With /Zi, MSVC writes one PDB shared by many
+    # objects, which sccache cannot cache (D25). For clang-cl the two are the same.
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "Embedded")
     # /DEBUG turns /OPT:REF and /OPT:ICF off unless they are given, so Profile
     # and Shipping pass them. The PDB is a separate file; the binary keeps only
     # its signature, which matches crash reports to symbols (D12).

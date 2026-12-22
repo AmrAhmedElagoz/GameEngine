@@ -68,48 +68,104 @@ set_tests_properties(build.result_nodiscard PROPERTIES
     PASS_REGULAR_EXPRESSION "Werror,-Wunused-(result|value)|Werror=unused-(result|value)|C4834"
     FAIL_REGULAR_EXPRESSION "Linking CXX executable")
 
+# --- F0.5: a UBSan finding fails the run --------------------------------------------
+# UBSan's default is to print the error, continue and exit with 0, so a sanitizer
+# job would stay green. The build turns that off (-fno-sanitize-recover in
+# cmake/GECompilerSettings.cmake). The test needs UBSan's report and must not see
+# the line printed after it. UBSAN_OPTIONS is emptied so that a preset's or a
+# shell's halt_on_error=1 cannot hide a missing flag.
+if("undefined" IN_LIST GE_SANITIZERS)
+    add_executable(ge_ubsan_stops ubsan_stops.cpp)
+    target_link_libraries(ge_ubsan_stops PRIVATE ge::build_settings)
+    set_target_properties(ge_ubsan_stops PROPERTIES FOLDER "tests/build")
+    add_test(NAME build.ubsan_stops COMMAND ge_ubsan_stops)
+    set_tests_properties(build.ubsan_stops PROPERTIES
+        LABELS "build"
+        ENVIRONMENT "UBSAN_OPTIONS="
+        PASS_REGULAR_EXPRESSION "runtime error: signed integer overflow"
+        FAIL_REGULAR_EXPRESSION "continued after undefined behavior")
+endif()
+
 # --- D10: the CPU check under Intel SDE -----------------------------------------
 # Runs the base unit tests on emulated CPUs. Sandy Bridge (-snb) has AVX but no
 # AVX2, FMA, BMI or F16C: the check must report them and exit before any v3 code
 # runs (SDE reports an invalid opcode otherwise). Haswell (-hsw) is the first
 # x86-64-v3 CPU: everything must pass there.
+# GE_CPU_BASELINE=v2 (nightly) does the same one level down: Penryn (-pnr) has no
+# SSE4.2, Nehalem (-nhm) is the first x86-64-v2 CPU. There every unit test runs on
+# Nehalem, because CI's own CPUs would hide a v3 instruction in a v2 build.
 find_program(GE_SDE_EXECUTABLE NAMES sde64 sde
     HINTS "$ENV{GE_SDE_DIR}" "$ENV{HOME}/.cache/ge-tools/sde-10.17.0"
     DOC "Intel SDE (cmake/toolchain.json), for the D10 CPU-check tests")
 # Not when cross-compiling: the SDE found on the host cannot run the target's binaries.
-if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND GE_CPU_BASELINE STREQUAL "v3" AND NOT CMAKE_CROSSCOMPILING)
-    add_test(NAME build.cpu_check_sde_without_avx2
-        COMMAND ${GE_SDE_EXECUTABLE} -snb -- $<TARGET_FILE:ge_test_base>)
+if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
+    if(GE_CPU_BASELINE STREQUAL "v3")
+        set(sde_too_old_test build.cpu_check_sde_without_avx2)
+        set(sde_too_old_cpu -snb)
+        set(sde_missing_feature "AVX2")
+        set(sde_oldest_name haswell)
+        set(sde_oldest_cpu -hsw)
+        set(sde_unit_tests base)
+    else()
+        set(sde_too_old_test build.cpu_check_sde_without_sse42)
+        set(sde_too_old_cpu -pnr)
+        set(sde_missing_feature "SSE4\\.2")
+        set(sde_oldest_name nehalem)
+        set(sde_oldest_cpu -nhm)
+        set(sde_unit_tests base os third_party)
+    endif()
+
+    add_test(NAME ${sde_too_old_test}
+        COMMAND ${GE_SDE_EXECUTABLE} ${sde_too_old_cpu} -- $<TARGET_FILE:ge_test_base>)
     # TIMEOUT: a run takes about a second, so a hang fails in two minutes instead
     # of blocking the job (ctest kills the whole process tree).
-    set_tests_properties(build.cpu_check_sde_without_avx2 PROPERTIES
+    set_tests_properties(${sde_too_old_test} PROPERTIES
         LABELS "build;sde"
         TIMEOUT 120
-        PASS_REGULAR_EXPRESSION "This CPU is missing:.* AVX2"
+        PASS_REGULAR_EXPRESSION "This CPU is missing:.* ${sde_missing_feature}"
         FAIL_REGULAR_EXPRESSION "invalid opcode|SDE ERROR|test cases:")
-    add_test(NAME build.cpu_check_sde_haswell
-        COMMAND ${GE_SDE_EXECUTABLE} -hsw -- $<TARGET_FILE:ge_test_base>)
-    # PASS needs doctest's own success line: a crash or a sanitizer abort under
-    # emulation must not count as a pass.
-    set_tests_properties(build.cpu_check_sde_haswell PROPERTIES
-        LABELS "build;sde"
-        TIMEOUT 120
-        PASS_REGULAR_EXPRESSION "Status: SUCCESS"
-        FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+
+    set(sde_tests ${sde_too_old_test})
+    foreach(name IN LISTS sde_unit_tests)
+        if(NOT TARGET ge_test_${name})
+            continue()
+        endif()
+        if(name STREQUAL "base")
+            set(sde_test build.cpu_check_sde_${sde_oldest_name})
+        else()
+            set(sde_test build.${name}_sde_${sde_oldest_name})
+        endif()
+        add_test(NAME ${sde_test}
+            COMMAND ${GE_SDE_EXECUTABLE} ${sde_oldest_cpu} -- $<TARGET_FILE:ge_test_${name}>)
+        # PASS needs doctest's own success line: a crash or a sanitizer abort under
+        # emulation must not count as a pass.
+        set_tests_properties(${sde_test} PROPERTIES
+            LABELS "build;sde"
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "Status: SUCCESS"
+            FAIL_REGULAR_EXPRESSION "This CPU is missing|invalid opcode|SDE ERROR")
+        list(APPEND sde_tests ${sde_test})
+    endforeach()
+    # No death tests under SDE: each one starts a child process, which is one more
+    # emulator that can fail on its own. Seen on Windows CI: "Application memory
+    # management request overlapping with existing Pin mapping" in one of the ten
+    # children. The unit.* tests run the death tests without SDE.
+    set(sde_environment "GE_SKIP_DEATH_TESTS=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
     # engine) running inside the same process: an intermittent hang that a
     # timeout cannot end, because the stopped process never receives the signal.
     # Leaks are still checked by unit.base, which runs the same binary without SDE.
     if("address" IN_LIST GE_SANITIZERS)
-        set_tests_properties(build.cpu_check_sde_without_avx2 build.cpu_check_sde_haswell
-            PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+        list(APPEND sde_environment "ASAN_OPTIONS=detect_leaks=0")
     endif()
+    set_tests_properties(${sde_tests}
+        PROPERTIES ENVIRONMENT "${sde_environment}")
 elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
 endif()
 
-# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24) --------------------------------
+# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24, F5.14) --------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(static_libstdcxx 1)
@@ -135,6 +191,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(TARGET ge_test_third_party)
         set(cpptrace_args --cpptrace-binary $<TARGET_FILE:ge_test_third_party>)
     endif()
+    set(unwinder_args "")
+    if(TARGET ge_test_os)
+        set(unwinder_args --unwinder-binary $<TARGET_FILE:ge_test_os> --unwinder-lib $<TARGET_FILE:ge_os>)
+    endif()
     add_test(NAME build.binary_policy
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_binary_policy.py
             --config $<CONFIG>
@@ -148,7 +208,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --clang ${clang}
             --nm ${nm_tool}
             ${mimalloc_args}
-            ${cpptrace_args})
+            ${cpptrace_args}
+            ${unwinder_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
 
     # D1, D13, R16: one copy of each library per process, and operator new/delete
@@ -302,3 +363,10 @@ if(TARGET ge_base_nolto AND TARGET ge_test_base)
         COMMAND_EXPAND_LISTS)
     set_tests_properties(build.fiber_context_call_opaque PROPERTIES LABELS "build")
 endif()
+
+# --- Interfaces under review ---------------------------------------------------------
+# Usage examples of headers that have no implementation yet: compiled, not linked, so
+# every compiler checks the header. Each moves to tests/unit/ once it can run.
+add_library(ge_api_draft OBJECT api_draft/threads_example.cpp)
+target_link_libraries(ge_api_draft PRIVATE ge::os ge3p::doctest ge::build_settings)
+set_target_properties(ge_api_draft PROPERTIES FOLDER "tests/build")

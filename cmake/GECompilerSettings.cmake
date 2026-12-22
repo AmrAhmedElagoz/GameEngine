@@ -88,11 +88,13 @@ if(GE_COMPILER_GNU_LIKE)
     add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
 endif()
 
-# Sanitizers (F0.5). They reach the dependencies too.
+# Sanitizers (F0.5). They reach the dependencies too. Without
+# -fno-sanitize-recover UBSan prints its finding and the program still exits with
+# 0, so the tests would pass (checked by build.ubsan_stops).
 if(GE_SANITIZERS AND NOT MSVC)
     list(JOIN GE_SANITIZERS "," ge_san)
     add_compile_options(
-        "$<${ge_c_cxx}:-fsanitize=${ge_san};-fno-omit-frame-pointer>")
+        "$<${ge_c_cxx}:-fsanitize=${ge_san};-fno-sanitize-recover=all;-fno-omit-frame-pointer>")
     add_link_options(-fsanitize=${ge_san})
 endif()
 
@@ -200,6 +202,11 @@ if(MSVC)
         # what alignas(GE_CACHE_LINE) is for (F1.1): data written by different
         # threads kept on separate cache lines. clang-cl has no such warning.
         target_compile_options(ge_build_settings INTERFACE /wd4324)
+        # C4127 "conditional expression is constant" (/W4) fires on every assert
+        # whose condition the compiler can compute, such as
+        # GE_ASSERT(sizeof(T) <= N) in a template. That is correct code, and
+        # rewriting it as `if constexpr` is not possible inside GE_ASSERT.
+        target_compile_options(ge_build_settings INTERFACE /wd4127)
         # D25: drop unreferenced COMDATs (inline functions and template
         # instantiations whose calls were all inlined) at compile time, as Clang
         # and GCC do, instead of leaving them for the linker: smaller objects and

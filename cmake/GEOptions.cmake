@@ -55,15 +55,37 @@ endif()
 # inlining and LTO. See cmake/GEModule.cmake (export macros, ge_new_delete).
 option(GE_SHARED_LIBS "Build engine modules as shared libraries" OFF)
 
-# D11: fiber backend. 'own' is the engine's assembly switch; the others are the
-# fallback ladder (win32 on Windows, fcontext on Linux, ucontext for correctness
-# only). Implemented by F5.8 (stream B).
-set(GE_FIBER_BACKEND "own" CACHE STRING "Fiber backend (own, win32, fcontext, ucontext)")
-set_property(CACHE GE_FIBER_BACKEND PROPERTY STRINGS own win32 fcontext ucontext)
+# D11: fiber backend (F5.8, stream B). Implemented so far: fcontext, on both OSes,
+# so it is the default until the engine's own assembly switch exists. Planned:
+# own (the default once it passes the fiber tests, decided at M1), win32 (the
+# Windows fallback) and ucontext (Linux, for correctness only).
+set(GE_FIBER_BACKEND "fcontext" CACHE STRING "Fiber backend (fcontext)")
+set_property(CACHE GE_FIBER_BACKEND PROPERTY STRINGS fcontext)
+if(NOT GE_FIBER_BACKEND STREQUAL "fcontext")
+    message(FATAL_ERROR "GE_FIBER_BACKEND=${GE_FIBER_BACKEND} is not implemented yet. "
+        "A build folder from before 2026-12-21 still has the old default 'own': "
+        "configure it once with -DGE_FIBER_BACKEND=fcontext")
+endif()
 
 # D25: unity builds for engine modules. CI builds unity plus one non-unity entry;
 # local builds default to non-unity so one-file rebuilds stay small.
 option(GE_UNITY_BUILD "Build engine modules as unity builds" OFF)
+
+# D25: compile through sccache, which reuses the object files of earlier builds. CI
+# turns it on; locally it is worth it when switching branches or build folders.
+option(GE_SCCACHE "Compile through sccache (cmake/toolchain.json has the version)" OFF)
+if(GE_SCCACHE)
+    find_program(GE_SCCACHE_EXECUTABLE NAMES sccache
+        HINTS "$ENV{GE_SCCACHE_DIR}" "$ENV{HOME}/.cache/ge-tools/sccache-0.21.0"
+        DOC "sccache, for GE_SCCACHE" REQUIRED)
+    # Not for assembly: a handful of files, and sccache has no support for ml64.
+    set(CMAKE_C_COMPILER_LAUNCHER "${GE_SCCACHE_EXECUTABLE}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER "${GE_SCCACHE_EXECUTABLE}")
+    # D25: no precompiled headers with sccache (SDL has one). MSVC-style ones are not
+    # cached, and with clang's -gsplit-dwarf the build fails: sccache defines a macro
+    # with each object's .dwo path, which then differs from the header's.
+    set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+endif()
 
 # F1.5: Tracy is built with TRACY_ON_DEMAND; turn this on to capture startup.
 option(GE_TRACY_CAPTURE_STARTUP "Tracy collects from process start (no TRACY_ON_DEMAND)" OFF)

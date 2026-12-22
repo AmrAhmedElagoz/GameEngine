@@ -23,6 +23,7 @@ namespace ge::test {
 namespace {
 
 constexpr const char* kDeathEnv = "GE_DEATH_TEST";
+constexpr const char* kSkipEnv = "GE_SKIP_DEATH_TESTS";
 
 std::string g_current_test;
 std::string g_death_id;  // this process's GE_DEATH_TEST, if any
@@ -183,6 +184,18 @@ void record_ensure(const EnsureReport& report)
 }
 
 }  // namespace
+
+bool death_tests_skipped()
+{
+    static const bool skipped = [] {
+        const bool set = !read_env(kSkipEnv).empty();
+        if (set) {
+            std::printf("death tests skipped (GE_SKIP_DEATH_TESTS is set)\n");
+        }
+        return set;
+    }();
+    return skipped;
+}
 
 bool in_death_test_child()
 {

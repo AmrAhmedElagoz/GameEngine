@@ -44,7 +44,7 @@ TEST_CASE("rapidhash: deterministic and input-sensitive")
 }
 
 #if defined(GE_TEST_HAS_FCONTEXT)
-// Boost.Context fcontext, System V x86-64 (D11 Linux fallback). Declarations
+// Boost.Context fcontext, x86-64: System V and Windows (D11). Declarations
 // match the vendored assembly: jump returns {context, data} in rax:rdx.
 extern "C" {
 using fcontext_t = void*;
