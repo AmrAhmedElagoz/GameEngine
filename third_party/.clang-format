@@ -1,0 +1,4 @@
+# Vendored and fetched dependencies keep their own format: their files are
+# pinned by SHA-256 in deps.lock, so a reformat would fail 'deps.py verify'.
+DisableFormat: true
+SortIncludes: Never

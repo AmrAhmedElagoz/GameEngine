@@ -1,0 +1,94 @@
+# Code format (F0.6, D14). Run clang-format from the pinned LLVM install
+# (cmake/toolchain.json): its output changes between versions.
+#
+# Written to match the code that existed when it was introduced, so the first
+# reformat stays small. Must agree with .editorconfig: UTF-8, LF, 4-space
+# indent, final newline, no trailing whitespace, 120 columns.
+#
+# House style in short: functions open their brace on a new line; classes,
+# structs, enums, namespaces and control statements keep it on the same line.
+# Namespaces are not indented. Case labels sit at the switch's indentation and
+# a short case stays on one line. Preprocessor directives indent after the '#'.
+
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20
+
+# --- Lines and indentation (.editorconfig) ---------------------------------------
+ColumnLimit: 120
+IndentWidth: 4
+ContinuationIndentWidth: 4
+UseTab: Never
+LineEnding: LF
+InsertNewlineAtEOF: true
+MaxEmptyLinesToKeep: 1
+KeepEmptyLinesAtTheStartOfBlocks: false
+AccessModifierOffset: -4
+NamespaceIndentation: None
+IndentCaseLabels: false
+IndentPPDirectives: AfterHash
+PPIndentWidth: 4
+IndentRequiresClause: true
+RequiresClausePosition: OwnLine
+
+# --- Braces ---------------------------------------------------------------------------
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterFunction: true
+  AfterClass: false
+  AfterStruct: false
+  AfterEnum: false
+  AfterUnion: false
+  AfterNamespace: false
+  AfterControlStatement: Never
+  AfterCaseLabel: false
+  BeforeElse: false
+  BeforeCatch: false
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: true
+
+# --- What may stay on one line --------------------------------------------------------
+AllowShortFunctionsOnASingleLine: InlineOnly   # in-class one-liners; free functions get a body
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortEnumsOnASingleLine: true
+
+# --- Breaking long expressions ----------------------------------------------------------
+BreakBeforeBinaryOperators: NonAssignment      # '&&' starts the continuation line
+AlignOperands: DontAlign                       # continuation lines indent by 4
+AlignAfterOpenBracket: Align
+BinPackArguments: true
+BinPackParameters: true
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+AlwaysBreakTemplateDeclarations: Yes
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4
+PackConstructorInitializers: NextLine
+PenaltyBreakAssignment: 100                    # prefer breaking at '&&' over breaking after '='
+AlignEscapedNewlines: Left                     # macro backslashes one space past the longest line
+
+# --- Pointers, comments, namespaces -----------------------------------------------------
+PointerAlignment: Left
+ReferenceAlignment: Left
+DerivePointerAlignment: false
+SpacesBeforeTrailingComments: 2
+AlignTrailingComments: true
+FixNamespaceComments: true                     # '}  // namespace ge'
+
+# --- Includes -----------------------------------------------------------------------------
+# Sorted inside each block; blank lines between blocks are kept. <windows.h>
+# always comes first in its block: <crtdbg.h> and other Win32 headers need it.
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+IncludeCategories:
+  - Regex: '^<windows\.h>$'
+    Priority: 0
+  - Regex: '.*'
+    Priority: 1

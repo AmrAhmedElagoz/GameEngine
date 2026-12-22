@@ -1,0 +1,56 @@
+# Static analysis (F0.6, D14): the bugprone, performance and modernize groups,
+# minus the checks below. Run clang-tidy from the pinned LLVM install
+# (cmake/toolchain.json) on a Linux Clang compilation database. Per PR it checks
+# changed files; nightly it checks everything.
+#
+# Turned off, and why:
+#   modernize-use-trailing-return-type     style; the engine writes 'int f()'
+#   modernize-avoid-c-arrays               <array> is outside the D19 header list;
+#                                          low-level code uses raw buffers
+#   modernize-macro-to-enum                GE_ configuration macros are 0/1 values
+#                                          that '#if' must be able to test
+#   modernize-use-designated-initializers  style; aggregate tables read better positional
+#   modernize-use-ranges, -use-integer-sign-comparison, -use-std-print,
+#   -use-std-format, -use-std-numbers, -make-unique, -make-shared
+#                                          each suggests a standard header that
+#                                          D19 keeps out of engine code
+#   bugprone-return-const-ref-from-parameter
+#                                          ge::min and ge::max return a reference
+#                                          on purpose, like std::min and std::max
+#   bugprone-easily-swappable-parameters   flags most low-level signatures; noise
+#   bugprone-exception-escape              exceptions are off (D4)
+#   performance-enum-size                  enum widths are chosen for storage and
+#                                          growth, not for the smallest fit
+#   performance-no-int-to-ptr              pointer alignment and address
+#                                          arithmetic need it (Bits.h, os)
+
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  modernize-*,
+  -modernize-use-trailing-return-type,
+  -modernize-avoid-c-arrays,
+  -modernize-macro-to-enum,
+  -modernize-use-designated-initializers,
+  -modernize-use-ranges,
+  -modernize-use-integer-sign-comparison,
+  -modernize-use-std-print,
+  -modernize-use-std-format,
+  -modernize-use-std-numbers,
+  -modernize-make-unique,
+  -modernize-make-shared,
+  -bugprone-return-const-ref-from-parameter,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -performance-enum-size,
+  -performance-no-int-to-ptr
+
+# Findings are warnings until the CI step (F0.6) decides what fails a PR.
+WarningsAsErrors: ''
+
+# Engine, tool and test headers are checked; dependencies are not.
+HeaderFilterRegex: '/(engine|editor|tools|apps|plugins|samples|tests)/'
+ExcludeHeaderFilterRegex: '/third_party/'
+
+FormatStyle: file
