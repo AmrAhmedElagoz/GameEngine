@@ -115,6 +115,20 @@ std::string_view file_name(std::string_view path)
     return path.substr(start);
 }
 
+// The name, or empty if there is none. Windows' demangler (UnDecorateSymbolName)
+// turns a missing name into " ?? ", which Wine does not do.
+std::string_view symbol_name(const std::string& symbol)
+{
+    std::string_view name = symbol;
+    while (!name.empty() && name.front() == ' ') {
+        name.remove_prefix(1);
+    }
+    while (!name.empty() && name.back() == ' ') {
+        name.remove_suffix(1);
+    }
+    return name == "??" ? std::string_view{} : name;
+}
+
 // "game+0x1a2b3c", from os's own module lookup: Shipping has no symbols (R24).
 void add_module_and_offset(Line& line, u64 address)
 {
@@ -155,8 +169,9 @@ void write_stack_trace(const u64* frames, u32 count, StackLineWriter writer, voi
             if (frame.is_inline) {
                 line.add("(inlined) ");
             }
-            if (!frame.symbol.empty()) {
-                line.add(frame.symbol);
+            const std::string_view name = symbol_name(frame.symbol);
+            if (!name.empty()) {
+                line.add(name);
                 if (!frame.filename.empty()) {
                     line.add(" at ");
                     line.add(relative_to_root(frame.filename));
