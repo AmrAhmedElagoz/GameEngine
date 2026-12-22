@@ -24,7 +24,12 @@ using ge::os::Semaphore;
 using ge::os::SpinLock;
 
 // What the header promises: small, and globals without setup or cleanup.
-static_assert(sizeof(Mutex) == 4 && sizeof(SpinLock) == 4);
+#if defined(_WIN32)
+static_assert(sizeof(Mutex) == sizeof(void*));  // an SRWLOCK
+#else
+static_assert(sizeof(Mutex) == 4);
+#endif
+static_assert(sizeof(SpinLock) == 4);
 static_assert(sizeof(RWLock) == 8 && sizeof(ConditionVariable) == 8 && sizeof(Semaphore) == 8);
 static_assert(std::is_trivially_destructible_v<Mutex> && std::is_trivially_destructible_v<SpinLock>
               && std::is_trivially_destructible_v<RWLock> && std::is_trivially_destructible_v<ConditionVariable>

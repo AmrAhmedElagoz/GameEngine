@@ -21,10 +21,12 @@
 //   - Nothing here is fair. A running thread may take a lock before one that has
 //     been waiting longer.
 //
-// All of them are built on the futex (ge/os/Futex.h), the same way on both OSes, so
-// they are 4 or 8 bytes, need no setup or cleanup, and work as constinit globals. The
-// uncontended path is inlined and makes no call. None is aligned to a cache line:
-// put a hot lock next to the data it guards, on a line of its own.
+// All of them are 4 or 8 bytes, need no setup or cleanup, and work as constinit
+// globals. They are built on the futex (ge/os/Futex.h), the same way on both OSes,
+// with one exception: on Windows, Mutex is an SRWLOCK, which was faster there when
+// threads compete. Their uncontended path is inlined and makes no call, except for
+// Mutex on Windows. None is aligned to a cache line: put a hot lock next to the data
+// it guards, on a line of its own.
 
 #include <atomic>
 
@@ -35,6 +37,26 @@
 #include "ge/os/api.h"
 
 namespace ge::os {
+
+#if defined(_WIN32)
+
+// An SRWLOCK. Used on Windows because our own lock lost to it there whenever threads
+// compete (tests/performance/os/lock_benchmark.cpp, in CI): SRWLOCK lets the thread
+// that unlocks take the lock again at once, so a busy lock rarely changes hands.
+class Mutex : NonMovable {
+public:
+    constexpr Mutex() noexcept = default;
+
+    GE_OS_API void lock() noexcept;
+    [[nodiscard]] GE_OS_API bool try_lock() noexcept;
+    // The next owner may destroy the mutex as soon as this has released it.
+    GE_OS_API void unlock() noexcept;
+
+private:
+    void* m_lock = nullptr;  // the SRWLOCK: one pointer, zero when free
+};
+
+#else
 
 // Spins briefly when contended, then sleeps.
 class Mutex : NonMovable {
@@ -73,6 +95,8 @@ private:
 
     std::atomic<u32> m_state{kUnlocked};
 };
+
+#endif
 
 // Cheaper to unlock than a Mutex (a plain store), but a waiter keeps its CPU busy. It
 // backs off with the CPU's pause instruction up to a limit, then yields between tries,

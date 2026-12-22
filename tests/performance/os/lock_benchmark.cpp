@@ -1,5 +1,7 @@
-// F5.7: ge::os::Mutex against the OS's own lock, SRWLOCK or pthread_mutex. Mutex stays
-// only if it does not lose to SRWLOCK on real Windows, uncontended or contended.
+// F5.7: ge::os::Mutex against the OS's own lock, SRWLOCK or pthread_mutex. On Linux,
+// Mutex is our own lock on the futex. On Windows it is an SRWLOCK itself, because our
+// lock lost there when threads compete, so the ratio shows only what the call through
+// the os module costs.
 //
 //   short   a few instructions under the lock, and the thread locks again at once: the
 //           worst case for a busy lock

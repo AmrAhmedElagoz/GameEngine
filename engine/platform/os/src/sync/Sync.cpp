@@ -1,4 +1,5 @@
-// Locks and signals on the futex, the same on both OSes (F5.7). See ge/os/Sync.h.
+// Locks and signals on the futex, the same on both OSes except for Mutex on Windows
+// (F5.7). See ge/os/Sync.h.
 
 #include "ge/os/Sync.h"
 
@@ -35,6 +36,8 @@ u32 spin_until(const std::atomic<u32>& value, Done done) noexcept
 
 // --- Mutex ------------------------------------------------------------------------
 
+#if !defined(_WIN32)  // on Windows: src/windows/Mutex.cpp
+
 void Mutex::lock_contended() noexcept
 {
     // Stop spinning at kContended too: others are asleep already, so this lock is busy.
@@ -50,6 +53,8 @@ void Mutex::lock_contended() noexcept
         spin_until(m_state, worth_a_try);
     }
 }
+
+#endif
 
 // --- SpinLock ---------------------------------------------------------------------
 
