@@ -165,7 +165,7 @@ elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
 endif()
 
-# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24) --------------------------------
+# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24, F5.14) --------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(static_libstdcxx 1)
@@ -191,6 +191,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(TARGET ge_test_third_party)
         set(cpptrace_args --cpptrace-binary $<TARGET_FILE:ge_test_third_party>)
     endif()
+    set(unwinder_args "")
+    if(TARGET ge_test_os)
+        set(unwinder_args --unwinder-binary $<TARGET_FILE:ge_test_os> --unwinder-lib $<TARGET_FILE:ge_os>)
+    endif()
     add_test(NAME build.binary_policy
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_binary_policy.py
             --config $<CONFIG>
@@ -204,7 +208,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --clang ${clang}
             --nm ${nm_tool}
             ${mimalloc_args}
-            ${cpptrace_args})
+            ${cpptrace_args}
+            ${unwinder_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
 
     # D1, D13, R16: one copy of each library per process, and operator new/delete

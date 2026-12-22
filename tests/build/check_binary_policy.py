@@ -16,6 +16,10 @@ Run by the ctest "build.binary_policy" for every configuration:
           never override the system allocator)
   R24     Shipping: no libdwarf (LGPL-2.1) code in a binary that links cpptrace;
           the other configurations have it (positive control)
+  F5.14   the unwinder that os's crash capture uses (libgcc's, linked statically or
+          libgcc_s.so.1) finds unwind tables through _dl_find_object, which takes no
+          lock; a libgcc built without it falls back to dl_iterate_phdr, which takes
+          the loader lock and would make the crash capture unsafe in a signal handler
 Standard library only (D18).
 """
 
@@ -83,6 +87,8 @@ def main():
     ap.add_argument("--mimalloc-lib", default="", help="libmimalloc*.a (omit when GE_ALLOCATOR=system)")
     ap.add_argument("--nm", default="nm")
     ap.add_argument("--cpptrace-binary", default="", help="an executable that links cpptrace")
+    ap.add_argument("--unwinder-binary", default="", help="an executable that links ge_os's stack walk")
+    ap.add_argument("--unwinder-lib", default="", help="libge_os.a, or libge_os.so in the shared build")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -164,6 +170,33 @@ def main():
             check(not dwarf, f"R24: Shipping links no libdwarf {dwarf[:5] or ''}")
         else:
             check(bool(dwarf), "R24: non-Shipping configurations link libdwarf (positive control)")
+
+    if a.unwinder_binary:
+        # LLVM nm reads native objects, ThinLTO bitcode and shared libraries, but not
+        # GCC's LTO objects: for those, the linked binary has to do.
+        def symbol_names(path):
+            out = run([a.nm, path])
+            return {line.split()[-1].split("@")[0] for line in out.splitlines() if len(line.split()) >= 2}
+        names = symbol_names(a.unwinder_lib) if a.unwinder_lib else set()
+        if "_Unwind_Backtrace" not in names:
+            names |= symbol_names(a.unwinder_binary)
+        check("_Unwind_Backtrace" in names, "F5.14: ge_os calls _Unwind_Backtrace (positive control)")
+        dynamic = run([a.readelf, "-d", a.unwinder_binary])
+        needed = re.findall(r"Shared library: \[([^\]]+)\]", dynamic)
+        if not any(n.startswith("libgcc_s") for n in needed):
+            # libgcc linked statically: the binary itself imports _dl_find_object.
+            imports = run([a.readelf, "--dyn-syms", "-W", a.unwinder_binary])
+            check("_dl_find_object" in imports,
+                  "F5.14: the statically linked unwinder finds unwind tables with _dl_find_object")
+        else:
+            # The libgcc_s.so.1 this binary loads.
+            listing = run(["ldd", a.unwinder_binary])
+            found = re.search(r"libgcc_s\.so\.1 => (\S+)", listing)
+            check(found is not None, "F5.14: ldd finds the libgcc_s.so.1 the binary loads")
+            if found:
+                imports = run([a.readelf, "--dyn-syms", "-W", found.group(1)])
+                check("_dl_find_object" in imports,
+                      f"F5.14: {found.group(1)} finds unwind tables with _dl_find_object")
 
     if failures:
         print(f"{len(failures)} check(s) failed")
