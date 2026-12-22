@@ -247,19 +247,39 @@ TEST_CASE("virtual memory: commits next to each other merge into one mapping")
 
 namespace {
 
+// The process's limit on mappings, or 0 if it cannot be read. 65530 by default, but
+// often raised: GitHub's Ubuntu runners set 262144.
+usize max_map_count()
+{
+    FILE* file = std::fopen("/proc/sys/vm/max_map_count", "r");
+    if (file == nullptr) {
+        return 0;
+    }
+    unsigned long long limit = 0;
+    const bool read = std::fscanf(file, "%llu", &limit) == 1;
+    std::fclose(file);
+    return read ? static_cast<usize>(limit) : 0;
+}
+
+// Above this the test would take too long and too much kernel memory.
+constexpr usize kMostMappingsToTry = usize{1} << 20;
+
 // Splits a reservation into mappings until Linux refuses, then decommits a page inside
 // a mapping, which needs one more split.
 [[noreturn]] void decommit_at_map_limit()
 {
-    constexpr usize kPages = 200000;  // more than the default limit of 65530 mappings
-    ge::Result<void*> range = ge::os::reserve(kPages * kPageSize);
+    // Every second page changes access, so each split adds two mappings at most; the
+    // spare pages leave one whole mapping at the end.
+    const usize pages = 2 * max_map_count() + 1024;
+    ge::Result<void*> range = ge::os::reserve(pages * kPageSize);
     if (!range.has_value()) {
         std::fputs("reserve failed\n", stderr);
         std::abort();
     }
     auto* base = static_cast<u8*>(*range);
     usize page = 0;
-    for (; page < kPages; page += 2) {
+    bool refused = false;
+    for (; page + 16 < pages; page += 2) {
         ge::Result<void> changed = ge::os::protect(base + page * kPageSize, kPageSize, PageAccess::read);
         if (!changed.has_value()) {
             if (changed.error().code != ge::ErrorCode::out_of_memory) {
@@ -267,8 +287,13 @@ namespace {
                 std::abort();
             }
             std::fputs("protect failed with out_of_memory\n", stderr);
+            refused = true;
             break;
         }
+    }
+    if (!refused) {
+        std::fputs("protect never reached vm.max_map_count\n", stderr);
+        std::abort();
     }
     // The pages past the last split are one mapping: decommitting one in the middle splits it.
     ge::os::decommit(base + (page + 8) * kPageSize, kPageSize);
@@ -280,6 +305,11 @@ namespace {
 
 TEST_CASE("virtual memory: at vm.max_map_count, protect fails and decommit says why it stops")
 {
+    const usize limit = max_map_count();
+    if (limit == 0 || limit > kMostMappingsToTry) {
+        MESSAGE("skipped: vm.max_map_count is " << limit);
+        return;
+    }
     GE_EXPECT_DEATH(decommit_at_map_limit(), "vm.max_map_count");
 }
 
