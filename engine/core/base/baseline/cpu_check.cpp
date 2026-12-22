@@ -134,7 +134,7 @@ void report(const Message& message)
     // under the loader lock (R18).
     if (HMODULE user32 = LoadLibraryA("user32.dll")) {
         using MessageBoxFn = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
-        auto box = reinterpret_cast<MessageBoxFn>(reinterpret_cast<void*>(GetProcAddress(user32, "MessageBoxA")));
+        auto box = reinterpret_cast<MessageBoxFn>(GetProcAddress(user32, "MessageBoxA"));
         if (box != nullptr) {
             box(nullptr, message.text, "Unsupported CPU", MB_OK | MB_ICONERROR);
         }

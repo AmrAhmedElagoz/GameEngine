@@ -15,8 +15,8 @@
 #    include <mimalloc.h>
 #endif
 
-static_assert(static_cast<ge::MemoryTagId>(ge::MemoryTag::Unknown) == ge::kMemoryTagUnknown,
-              "MemoryTag::Unknown must be the per-fiber context's Unknown tag");
+static_assert(static_cast<ge::MemoryTagId>(ge::MemoryTag::unknown) == ge::kMemoryTagUnknown,
+              "MemoryTag::unknown must be the per-fiber context's Unknown tag");
 
 namespace ge {
 namespace detail {

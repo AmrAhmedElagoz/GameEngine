@@ -14,6 +14,7 @@
 #include <thread>
 
 #include "ge/base/FiberContext.h"
+#include "ge/base/Types.h"
 
 #if defined(_WIN32)
 #    include <windows.h>
@@ -74,7 +75,7 @@ void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberCo
     std::thread a([&] {
         state.caller = ConvertThreadToFiber(nullptr);
         ge::set_current_fiber_context(&on_a);
-        fiber = CreateFiber(64 * 1024, &win32_entry, &state);
+        fiber = CreateFiber(64 * ge::usize{1024}, &win32_entry, &state);
         SwitchToFiber(fiber);
         a_after = ge::current_fiber_context();
         ConvertFiberToThread();

@@ -10,14 +10,14 @@
 namespace ge {
 
 enum class MemoryTag : u16 {
-    Unknown = 0,  // no tag scope, a thread the engine did not create, or before main()
-    Core,
-    Platform,
-    Jobs,
-    Containers,
-    Strings,
-    Log,
-    Count,  // number of tags; not a tag
+    unknown = 0,  // no tag scope, a thread the engine did not create, or before main()
+    core,
+    platform,
+    jobs,
+    containers,
+    strings,
+    log,
+    count,  // number of tags; not a tag
 };
 
 }  // namespace ge

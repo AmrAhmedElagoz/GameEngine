@@ -118,7 +118,7 @@ struct ArrayLayout {
     GE_NO_UNIQUE_ADDRESS Alloc alloc;
 };
 static_assert(sizeof(ArrayLayout<ge::HeapAlloc<>>) == 3 * sizeof(void*));
-static_assert(sizeof(ArrayLayout<ge::HeapAlloc<ge::MemoryTag::Containers>>) == 3 * sizeof(void*));
+static_assert(sizeof(ArrayLayout<ge::HeapAlloc<ge::MemoryTag::containers>>) == 3 * sizeof(void*));
 static_assert(sizeof(ArrayLayout<ge::FrameAlloc>) == 3 * sizeof(void*));
 static_assert(sizeof(ArrayLayout<ge::AllocatorRef>) == 4 * sizeof(void*));
 
@@ -163,7 +163,7 @@ void fill_and_check(ExampleArray<int, Alloc>& array, int count)
 
 TEST_CASE("HeapAlloc: aligned blocks, sized free, growth in place within the block")
 {
-    ge::HeapAlloc<ge::MemoryTag::Containers> heap;
+    ge::HeapAlloc<ge::MemoryTag::containers> heap;
     for (usize align : {usize{8}, usize{16}, usize{64}, usize{4096}}) {
         void* block = heap.allocate(100, align);
         CHECK(ge::is_aligned(block, align));

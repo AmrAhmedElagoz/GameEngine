@@ -90,7 +90,7 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 
 // --- HeapAlloc ------------------------------------------------------------------------
 
-template <MemoryTag Tag = MemoryTag::Unknown>
+template <MemoryTag Tag = MemoryTag::unknown>
 struct HeapAlloc {
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
     {
@@ -118,8 +118,10 @@ class InlineBlock {
 
 public:
     constexpr InlineBlock() noexcept = default;
-    // A copy starts empty: the buffer belongs to this object.
+    // A copy starts empty: the buffer belongs to this object. So assignment
+    // copies nothing, and has no self-assignment case to handle.
     constexpr InlineBlock(const InlineBlock&) noexcept {}
+    // NOLINTNEXTLINE(bugprone-unhandled-self-assignment): copies nothing on purpose, see above
     constexpr InlineBlock& operator=(const InlineBlock&) noexcept { return *this; }
 
     [[nodiscard]] GE_FORCEINLINE bool fits(usize size, usize align) const noexcept
@@ -252,7 +254,7 @@ private:
     GE_NO_UNIQUE_ADDRESS Policy m_policy;
 };
 
-// HeapAlloc<MemoryTag::Unknown> as an IAllocator; usable before main().
+// HeapAlloc<MemoryTag::unknown> as an IAllocator; usable before main().
 [[nodiscard]] GE_BASE_API IAllocator& default_allocator() noexcept;
 
 // A policy that forwards to an IAllocator: one pointer, one virtual call per
