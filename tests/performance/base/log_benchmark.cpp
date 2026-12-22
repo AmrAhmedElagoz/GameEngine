@@ -34,7 +34,9 @@ constexpr int kDisabledCalls = 100'000'000;
 constexpr int kBursts = 2000;
 constexpr int kBurstSize = 400;  // about 80 bytes per entry: well inside a 64 KiB ring
 
-void null_sink(void*, const ge::LogRecord&, const char*, ge::usize) noexcept {}
+void null_sink(void*, const ge::LogRecord&, const char*, ge::usize) noexcept
+{
+}
 
 double ns_since(Clock::time_point start, double count)
 {
@@ -68,8 +70,8 @@ void report(const char* name, std::vector<double> runs, double budget)
 {
     std::sort(runs.begin(), runs.end());
     const double median = runs[runs.size() / 2];
-    std::printf("%-9s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s\n", name, median, runs.front(),
-                runs.back(), budget, median <= budget ? "ok" : "OVER");
+    std::printf("%-9s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s\n", name, median, runs.front(), runs.back(),
+                budget, median <= budget ? "ok" : "OVER");
 }
 
 }  // namespace
