@@ -63,7 +63,7 @@ struct FiberContext {
 extern "C" {
 
 // The thread-local pointer. Fixed C name: the inline accessors name it inside
-// their asm text. Defined once, in src/fiber/FiberContext.cpp, with GE_USED and
+// their asm text. Defined once, in nolto/FiberContext.cpp, with GE_USED and
 // constinit (every thread starts with null; no thread-local wrapper call).
 // Never read or write it directly.
 extern constinit thread_local ge::FiberContext* ge_current_fiber_context;
