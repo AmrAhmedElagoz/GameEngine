@@ -133,18 +133,18 @@ constexpr void assert_unused(const Args&...) noexcept
 
 #if GE_ENABLE_ASSERTS
 
-#    define GE_ASSERT(cond, ...)                                     \
-        do {                                                         \
-            if (GE_UNLIKELY(!(cond))) {                              \
-                GE_ASSERT_FAIL_("GE_ASSERT", #cond, __VA_ARGS__);    \
-            }                                                        \
+#    define GE_ASSERT(cond, ...)                                  \
+        do {                                                      \
+            if (GE_UNLIKELY(!(cond))) {                           \
+                GE_ASSERT_FAIL_("GE_ASSERT", #cond, __VA_ARGS__); \
+            }                                                     \
         } while (false)
 
-#    define GE_VERIFY(cond, ...)                                     \
-        do {                                                         \
-            if (GE_UNLIKELY(!(cond))) {                              \
-                GE_ASSERT_FAIL_("GE_VERIFY", #cond, __VA_ARGS__);    \
-            }                                                        \
+#    define GE_VERIFY(cond, ...)                                  \
+        do {                                                      \
+            if (GE_UNLIKELY(!(cond))) {                           \
+                GE_ASSERT_FAIL_("GE_VERIFY", #cond, __VA_ARGS__); \
+            }                                                     \
         } while (false)
 
 #    define GE_UNREACHABLE(...) GE_ASSERT_FAIL_("GE_UNREACHABLE", "unreachable code reached", __VA_ARGS__)
@@ -152,20 +152,20 @@ constexpr void assert_unused(const Args&...) noexcept
 // An expression: true if cond holds; on the first failure at this site it
 // reports, then every failure returns false. The lambda only holds the site
 // (constant-initialized, no guard); the work is in the cold ensure_failed.
-#    define GE_ENSURE(cond, ...)                                                                          \
+#    define GE_ENSURE(cond, ...)                                                                         \
         (GE_LIKELY(static_cast<bool>(cond)) || [&]() noexcept {                                          \
             static ::ge::detail::EnsureSite ge_ensure_site{{"GE_ENSURE", #cond, __FILE__, __LINE__}, 0}; \
-            return ::ge::detail::ensure_failed(ge_ensure_site __VA_OPT__(, ) __VA_ARGS__);                \
+            return ::ge::detail::ensure_failed(ge_ensure_site __VA_OPT__(, ) __VA_ARGS__);               \
         }())
 
 #else  // Profile, Shipping: checks compiled out (D21)
 
-#    define GE_ASSERT(cond, ...)                                                         \
-        do {                                                                             \
-            if constexpr (false) {                                                       \
-                static_cast<void>(cond);                                                 \
-                ::ge::detail::assert_unused(__VA_ARGS__);                                \
-            }                                                                            \
+#    define GE_ASSERT(cond, ...)                          \
+        do {                                              \
+            if constexpr (false) {                        \
+                static_cast<void>(cond);                  \
+                ::ge::detail::assert_unused(__VA_ARGS__); \
+            }                                             \
         } while (false)
 
 #    define GE_VERIFY(cond, ...)                          \

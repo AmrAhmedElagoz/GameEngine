@@ -35,10 +35,10 @@ using ge::FiberContext;
 namespace {
 
 struct Migration {
-    FiberContext* before = nullptr;               // read on thread A
-    FiberContext* after = nullptr;                // read on thread B, inline accessor
-    FiberContext* after_out_of_line = nullptr;    // read on thread B, out-of-line
-    FiberContext* to_write = nullptr;             // written on thread B
+    FiberContext* before = nullptr;             // read on thread A
+    FiberContext* after = nullptr;              // read on thread B, inline accessor
+    FiberContext* after_out_of_line = nullptr;  // read on thread B, out-of-line
+    FiberContext* to_write = nullptr;           // written on thread B
 };
 
 // The fiber body: read, suspend (resumed on the other thread), read, write.
@@ -67,8 +67,7 @@ void WINAPI win32_entry(void* parameter)
     SwitchToFiber(fiber->caller);  // never resumed again
 }
 
-void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberContext*& a_after,
-                   FiberContext*& b_after)
+void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberContext*& a_after, FiberContext*& b_after)
 {
     Win32Fiber state{&m, nullptr};
     void* fiber = nullptr;
@@ -111,8 +110,7 @@ void fcontext_entry(transfer_t t)
     jump_fcontext(t.fctx, nullptr);  // never resumed again
 }
 
-void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberContext*& a_after,
-                   FiberContext*& b_after)
+void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberContext*& a_after, FiberContext*& b_after)
 {
     alignas(64) static unsigned char stack[64 * 1024];
     fcontext_t fiber = nullptr;

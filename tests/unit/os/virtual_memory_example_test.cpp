@@ -17,7 +17,7 @@ namespace {
 class Arena {
 public:
     static constexpr usize kReserved = usize{4} << 30;  // 4 GB of address space
-    static constexpr usize kCommitStep = 256 * 1024;     // commit in chunks, not pages
+    static constexpr usize kCommitStep = 256 * 1024;    // commit in chunks, not pages
 
     bool create()
     {
@@ -123,7 +123,8 @@ TEST_CASE("virtual memory example")
 
     void* guarded = allocate_guarded(100);
     REQUIRE(guarded != nullptr);
-    auto* guarded_base = reinterpret_cast<u8*>(reinterpret_cast<usize>(guarded) / ge::os::kPageSize * ge::os::kPageSize);
+    auto* guarded_base = reinterpret_cast<u8*>(reinterpret_cast<usize>(guarded) / ge::os::kPageSize
+                                               * ge::os::kPageSize);
     ge::os::release(guarded_base, guarded_total(100));
 
     for (const bool large_pages : {false, true}) {

@@ -21,12 +21,11 @@ namespace ge::detail {
 {
     FiberContext* context;
     unsigned int index;
-    asm volatile(
-        "movl _tls_index(%%rip), %k1\n\t"
-        "movq %%gs:0x58, %0\n\t"
-        "movq (%0,%q1,8), %0\n\t"
-        "movq ge_current_fiber_context@SECREL32(%0), %0"
-        : "=&r"(context), "=&r"(index));
+    asm volatile("movl _tls_index(%%rip), %k1\n\t"
+                 "movq %%gs:0x58, %0\n\t"
+                 "movq (%0,%q1,8), %0\n\t"
+                 "movq ge_current_fiber_context@SECREL32(%0), %0"
+                 : "=&r"(context), "=&r"(index));
     return context;
 }
 
@@ -34,13 +33,12 @@ GE_FORCEINLINE void fiber_context_store(FiberContext* context) noexcept
 {
     void* block;
     unsigned int index;
-    asm volatile(
-        "movl _tls_index(%%rip), %k1\n\t"
-        "movq %%gs:0x58, %0\n\t"
-        "movq (%0,%q1,8), %0\n\t"
-        "movq %2, ge_current_fiber_context@SECREL32(%0)"
-        : "=&r"(block), "=&r"(index)
-        : "r"(context));
+    asm volatile("movl _tls_index(%%rip), %k1\n\t"
+                 "movq %%gs:0x58, %0\n\t"
+                 "movq (%0,%q1,8), %0\n\t"
+                 "movq %2, ge_current_fiber_context@SECREL32(%0)"
+                 : "=&r"(block), "=&r"(index)
+                 : "r"(context));
 }
 
 }  // namespace ge::detail

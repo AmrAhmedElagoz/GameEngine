@@ -118,10 +118,7 @@ public:
     [[nodiscard]] bool is_empty() const noexcept { return m_kind == Kind::empty; }
 
     // Both null if the fiber is empty or an adopted thread.
-    [[nodiscard]] FiberStackBounds stack_bounds() const noexcept
-    {
-        return {m_stack_low, m_stack_low + m_stack_size};
-    }
+    [[nodiscard]] FiberStackBounds stack_bounds() const noexcept { return {m_stack_low, m_stack_low + m_stack_size}; }
 
 private:
     friend struct detail::FiberAccess;
@@ -134,8 +131,8 @@ private:
     Fiber* m_resumed_by = nullptr;  // the fiber that switch suspended
     const u8* m_stack_low = nullptr;
     usize m_stack_size = 0;
-    void* m_tool_state[2] = {};     // ASan's fake stack; TSan's or valgrind's handle
-    u32 m_thread_id = 0;            // adopted thread only: the thread it belongs to
+    void* m_tool_state[2] = {};  // ASan's fake stack; TSan's or valgrind's handle
+    u32 m_thread_id = 0;         // adopted thread only: the thread it belongs to
     Kind m_kind = Kind::empty;
     State m_state = State::suspended;  // kept only where GE_ENABLE_ASSERTS is on
 };

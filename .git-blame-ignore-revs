@@ -1,0 +1,10 @@
+# Commits that only reformat code. git blame skips them:
+#   GitHub's blame view reads this file by itself;
+#   locally, once per clone: git config blame.ignoreRevsFile .git-blame-ignore-revs
+#
+# One full commit hash per line, each under a comment saying what it was. The
+# hash must be the one on main, so merge these with a merge commit, not a squash
+# or rebase (either one rewrites the hash).
+
+# One-time reformat with clang-format 22.1.8 (F0.6)
+043b2f43bd8b88f4e5324fb5d5ed7d35837c0d89

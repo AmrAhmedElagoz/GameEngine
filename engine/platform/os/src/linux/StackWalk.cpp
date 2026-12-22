@@ -26,9 +26,9 @@ struct Walk {
     FrameVisitor visit;
     void* user_data;
     u32 skip;
-    u64 fault_address;   // with a crash context: frames before this one are the handler's
+    u64 fault_address;  // with a crash context: frames before this one are the handler's
     bool fault_found;
-    u64 last_cfa;        // 0: no frame yet, or the walk just crossed a signal frame
+    u64 last_cfa;  // 0: no frame yet, or the walk just crossed a signal frame
 };
 
 _Unwind_Reason_Code step(_Unwind_Context* context, void* arg)
@@ -116,7 +116,7 @@ u8 read_build_id(const link_map* map, u8* out)
             if (note_header->n_type == NT_GNU_BUILD_ID && note_header->n_namesz == 4
                 && std::memcmp(name, "GNU", 4) == 0) {
                 const u32 size = note_header->n_descsz < CrashModule::kMaxBuildIdSize ? note_header->n_descsz
-                                                                                       : CrashModule::kMaxBuildIdSize;
+                                                                                      : CrashModule::kMaxBuildIdSize;
                 std::memcpy(out, desc, size);
                 return static_cast<u8>(size);
             }

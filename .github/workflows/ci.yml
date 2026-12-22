@@ -16,6 +16,13 @@
 #
 # Toolchain versions come from cmake/toolchain.json; the job fails if the
 # installed compiler reports a different version (D2).
+#
+# Format and lint (F0.6, D14, stream C): the non-unity linux-clang Debug entry
+# (lint: true) runs scripts/format.py on the lines the push or pull request
+# changed: clang-format and clang-tidy, both failing the job. clang-tidy needs a
+# non-unity compilation database, hence that entry. Nightly, one more non-unity
+# entry (tidy_all: true) runs clang-tidy over every file and reports the findings
+# as a warning without failing.
 
 name: CI
 
@@ -53,7 +60,8 @@ jobs:
         include:
           # Defaults: unity ON, warnings_as_errors ON, baseline v3.
           # D25: the one non-unity entry; every other entry is a unity build.
-          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF", warnings_as_errors: "ON", baseline: v3 }
+          # lint: the format and clang-tidy check of the changed lines (F0.6).
+          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF", warnings_as_errors: "ON", baseline: v3, lint: true, tidy_all: false }
           # newer_ubuntu: the unit tests also run on newer Ubuntus (job newer-ubuntu).
           - { compiler: clang, preset: linux-clang, config: Development, newer_ubuntu: true }
           - { compiler: clang, preset: linux-clang, config: Profile }
@@ -117,6 +125,14 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             "clang-22=$v" "lld-22=$v" "llvm-22=$v" "libclang-rt-22-dev=$v"
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
+
+      # F0.6, D14: from the same pinned LLVM; scripts/format.py checks the version.
+      - name: Install clang-format and clang-tidy (pinned in cmake/toolchain.json)
+        if: matrix.lint || matrix.tidy_all
+        run: |
+          v=$(python3 -c "import json; print(json.load(open('cmake/toolchain.json'))['llvm']['linux_apt_package_version'])")
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            "clang-format-22=$v" "clang-tidy-22=$v"
 
       - name: Cache Intel SDE
         id: sde-cache
@@ -247,6 +263,54 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      # F0.6: the commit the changed lines are measured from. A pull request
+      # compares with its base (the checkout is the merge commit, whose first parent
+      # is the base); a push with the commit before it. A new branch, a manual run
+      # or a force push whose old head is gone compare with the default branch.
+      # The checkout is shallow, so the base is fetched on its own.
+      - name: Find the base commit for the format check
+        if: ${{ !cancelled() && matrix.lint }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] \
+             || ! git fetch --no-tags --depth=1 origin "$base"; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.repository.default_branch }}"
+            base=$(git rev-parse FETCH_HEAD)
+          fi
+          echo "base: $base"
+          echo "GE_LINT_BASE=$base" >> "$GITHUB_ENV"
+
+      # After the tests, so a format problem never hides a test result.
+      - name: Format check (changed lines)
+        if: ${{ !cancelled() && matrix.lint }}
+        run: python3 scripts/format.py --check --base "$GE_LINT_BASE"
+
+      - name: clang-tidy (changed lines)
+        if: ${{ !cancelled() && matrix.lint }}
+        run: |
+          python3 scripts/format.py --check --no-format --tidy --base "$GE_LINT_BASE" \
+            --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }}
+
+      # Nightly: every file, reported but not failing until the existing findings
+      # are fixed (cmake/KT.md). Exit code 1 means findings; anything else is a
+      # broken setup and fails the job.
+      - name: clang-tidy (all files, report)
+        if: ${{ !cancelled() && matrix.tidy_all }}
+        run: |
+          status=0
+          python3 scripts/format.py --all --no-format --tidy \
+            --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }} || status=$?
+          if [ $status -eq 1 ]; then
+            echo "::warning title=clang-tidy::findings in the whole tree, see the log of this step"
+          elif [ $status -ne 0 ]; then
+            exit $status
+          fi
+
   # D2: the binaries built on Ubuntu 22.04 must run on the newer releases. The
   # containers are bare on purpose: a player's machine has no compiler either.
   newer-ubuntu:
@@ -296,6 +360,8 @@ jobs:
           # base's cpu_check.cpp. Turn them on once those are fixed.
           - { compiler: clang, preset: linux-clang, config: Development, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
           - { compiler: clang, preset: linux-clang, config: Shipping, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
+          # F0.6: clang-tidy over every file needs a non-unity compilation database.
+          - { compiler: clang, preset: linux-clang, config: Debug, baseline: v3, warnings_as_errors: "ON", unity: "OFF", newer_ubuntu: false, lint: false, tidy_all: true }
     env: *linux-env
     defaults: *bash
     steps: *linux-steps

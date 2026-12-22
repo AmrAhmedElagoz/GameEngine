@@ -79,7 +79,7 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 // Out of memory, or a fixed buffer exceeded: reports and stops, in every
 // configuration (D20), through fatal_error (Assert.h).
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void allocation_failed(const char* allocator, usize size,
-                                                                     usize align) noexcept;
+                                                                    usize align) noexcept;
 
 // The frame arena of the calling thread (F2.4). Declared only: FrameAlloc
 // links once F2.4 lands.
@@ -241,10 +241,7 @@ public:
     constexpr PolicyAllocator() noexcept = default;
     constexpr explicit PolicyAllocator(Policy policy) noexcept : m_policy(ge::move(policy)) {}
 
-    [[nodiscard]] void* allocate(usize size, usize align) noexcept override
-    {
-        return m_policy.allocate(size, align);
-    }
+    [[nodiscard]] void* allocate(usize size, usize align) noexcept override { return m_policy.allocate(size, align); }
     void deallocate(void* ptr, usize size) noexcept override { m_policy.deallocate(ptr, size); }
     [[nodiscard]] bool try_grow_in_place(void* ptr, usize old_size, usize new_size) noexcept override
     {

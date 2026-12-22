@@ -20,21 +20,19 @@ namespace ge::detail {
 [[nodiscard]] GE_FORCEINLINE FiberContext* fiber_context_load() noexcept
 {
     FiberContext* context;
-    asm volatile(
-        "movq ge_current_fiber_context@gottpoff(%%rip), %0\n\t"
-        "movq %%fs:(%0), %0"
-        : "=r"(context));
+    asm volatile("movq ge_current_fiber_context@gottpoff(%%rip), %0\n\t"
+                 "movq %%fs:(%0), %0"
+                 : "=r"(context));
     return context;
 }
 
 GE_FORCEINLINE void fiber_context_store(FiberContext* context) noexcept
 {
     void* offset;
-    asm volatile(
-        "movq ge_current_fiber_context@gottpoff(%%rip), %0\n\t"
-        "movq %1, %%fs:(%0)"
-        : "=&r"(offset)
-        : "r"(context));
+    asm volatile("movq ge_current_fiber_context@gottpoff(%%rip), %0\n\t"
+                 "movq %1, %%fs:(%0)"
+                 : "=&r"(offset)
+                 : "r"(context));
 }
 
 }  // namespace ge::detail

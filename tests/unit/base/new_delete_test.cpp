@@ -81,8 +81,7 @@ TEST_CASE("memory allocated inside the standard library comes from the engine he
     // lexically_normal() is compiled into libstdc++ (libstdc++.so in the shared
     // build): its result is allocated by library code, which reaches our
     // operator new only if the replacement has default visibility (R16).
-    const std::filesystem::path messy(
-        "some/long/directory/name/../to/defeat/the/small/string/buffer/./file.txt");
+    const std::filesystem::path messy("some/long/directory/name/../to/defeat/the/small/string/buffer/./file.txt");
     const std::filesystem::path clean = messy.lexically_normal();
     CHECK(clean.native().size() > 32);
     CHECK(ge::detail::heap_owns(clean.native().data()));

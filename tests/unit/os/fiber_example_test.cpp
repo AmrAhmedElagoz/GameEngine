@@ -155,8 +155,7 @@ TEST_CASE("fiber: a job waits on one worker and continues on another")
 TEST_CASE("fiber: a stack that cannot be allocated is an error, not a crash")
 {
     Fiber fiber;
-    const ge::Result<void> result =
-        fiber.create({.entry = &counter_main, .stack_size = ge::usize{1} << 60});
+    const ge::Result<void> result = fiber.create({.entry = &counter_main, .stack_size = ge::usize{1} << 60});
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().code == ge::ErrorCode::out_of_memory);
     CHECK(fiber.is_empty());

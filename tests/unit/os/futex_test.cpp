@@ -83,8 +83,8 @@ bool wakes(u32 expected, Wake wake)
 {
     for (int attempt = 0; attempt < 10; ++attempt) {
         const WakeCounts counts = count_woken(wake);
-        const bool right_count =
-            counts.after_wake == expected || (wakes_too_many() && expected > 0 && counts.after_wake > expected);
+        const bool right_count = counts.after_wake == expected
+            || (wakes_too_many() && expected > 0 && counts.after_wake > expected);
         if (counts.after_zero == 0 && right_count) {
             return true;
         }

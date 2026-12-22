@@ -83,7 +83,7 @@ TEST_CASE("Result with a non-trivial value copies, moves, assigns and destroys c
     Counted::live = 0;
     {
         Result<Counted> a = Counted{1};
-        Result<Counted> b = a;                     // copy
+        Result<Counted> b = a;                                  // copy
         Result<Counted> c = static_cast<Result<Counted>&&>(b);  // move
         CHECK(a->value == 1);
         CHECK(c->value == 1);
@@ -91,7 +91,7 @@ TEST_CASE("Result with a non-trivial value copies, moves, assigns and destroys c
 
         Result<Counted> e = ge::unexpected(ErrorCode::busy);
         CHECK(Counted::live == 3);
-        e = a;                                     // error -> value
+        e = a;  // error -> value
         CHECK(e->value == 1);
         CHECK(Counted::live == 4);
         a = Result<Counted>(ge::unexpected(ErrorCode::busy));  // value -> error

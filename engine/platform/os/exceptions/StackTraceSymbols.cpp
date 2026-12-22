@@ -145,8 +145,7 @@ void add_module_and_offset(Line& line, u64 address)
 
 }  // namespace
 
-void write_stack_trace(const u64* frames, u32 count, StackLineWriter writer, void* user_data,
-                       u32 first_number) noexcept
+void write_stack_trace(const u64* frames, u32 count, StackLineWriter writer, void* user_data, u32 first_number) noexcept
 {
     if (count == 0 || writer == nullptr) {
         return;

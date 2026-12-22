@@ -49,7 +49,7 @@ GE_NOINLINE bool touch_faults(volatile u8* address, Access access)
     __try {
         touch(address, access);
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER
-                                                                  : EXCEPTION_CONTINUE_SEARCH) {
+                                                                 : EXCEPTION_CONTINUE_SEARCH) {
         return true;
     }
     return false;

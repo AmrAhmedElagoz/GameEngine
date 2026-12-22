@@ -47,7 +47,7 @@ inline constexpr usize kReserveGranularity = kPageSize;
 #endif
 
 enum class PageAccess : u8 {
-    none,        // any access faults
+    none,  // any access faults
     read,
     read_write,  // what commit() gives
 };
