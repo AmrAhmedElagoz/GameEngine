@@ -364,6 +364,18 @@ if(TARGET ge_base_nolto AND TARGET ge_test_base)
     set_tests_properties(build.fiber_context_call_opaque PROPERTIES LABELS "build")
 endif()
 
+# --- F1.6, R15: the inline accessors link on their own ------------------------------
+# A program whose only use of the per-fiber context is the inline accessor: its link
+# fails in Profile and Shipping (GCC, clang-cl) if the file defining the variable is
+# ever compiled with LTO again. Built in every configuration, so the build itself
+# fails; the test also runs it.
+add_executable(ge_fiber_context_inline_only fiber_context_inline_only.cpp)
+target_link_libraries(ge_fiber_context_inline_only PRIVATE ge::base ge::build_settings)
+_ge_link_runtime(ge_fiber_context_inline_only)
+set_target_properties(ge_fiber_context_inline_only PROPERTIES FOLDER "tests/build")
+add_test(NAME build.fiber_context_inline_only COMMAND ge_fiber_context_inline_only)
+set_tests_properties(build.fiber_context_inline_only PROPERTIES LABELS "build")
+
 # --- Interfaces under review ---------------------------------------------------------
 # Usage examples of headers that have no implementation yet: compiled, not linked, so
 # every compiler checks the header. Each moves to tests/unit/ once it can run.

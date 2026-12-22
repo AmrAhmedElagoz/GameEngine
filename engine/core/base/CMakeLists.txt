@@ -35,7 +35,7 @@ ge_add_module(base
     LIBS ${base_libs}
     PRIVATE_LIBS ${base_private_libs}
     BASELINE_SOURCES baseline/cpu_check.cpp
-    NO_LTO_SOURCES nolto/FiberContextCalls.cpp)
+    NO_LTO_SOURCES nolto/FiberContext.cpp nolto/FiberContextCalls.cpp)
 
 # F1.6, R15: the per-fiber context accessors. CMake picks one of three versions
 # of ge/base/detail/FiberContextAccess.h, so C++ needs no ABI macro:
