@@ -63,7 +63,9 @@ constexpr Feature kV2Features[] = {
     {"LAHF-SAHF", 0x80000001u, 0, kEcx, 0},
 };
 
-// x86-64-v3 additions. OSXSAVE is checked here too: AVX state is usable only if
+#if defined(GE_CPU_BASELINE_V3)
+// x86-64-v3 additions, checked only in a v3 build (a v2 build would warn that
+// they are unused). OSXSAVE is checked here too: AVX state is usable only if
 // the OS saves it, which XGETBV confirms below.
 constexpr Feature kV3Features[] = {
     {"AVX", 1, 0, kEcx, 28},
@@ -76,6 +78,7 @@ constexpr Feature kV3Features[] = {
     {"MOVBE", 1, 0, kEcx, 22},
     {"OSXSAVE", 1, 0, kEcx, 27},
 };
+#endif
 
 void cpuid(std::uint32_t leaf, std::uint32_t subleaf, std::uint32_t out[4])
 {
@@ -88,6 +91,7 @@ void cpuid(std::uint32_t leaf, std::uint32_t subleaf, std::uint32_t out[4])
 #endif
 }
 
+#if defined(GE_CPU_BASELINE_V3)
 std::uint64_t read_xcr0()
 {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -99,6 +103,7 @@ std::uint64_t read_xcr0()
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
 #endif
 }
+#endif  // GE_CPU_BASELINE_V3
 
 // Message buffer, filled without snprintf (D24: no locale-dependent functions).
 struct Message {

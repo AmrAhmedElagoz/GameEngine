@@ -6,6 +6,7 @@
 
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
+#include "log/LogInternal.h"
 
 namespace ge {
 namespace {
@@ -25,12 +26,13 @@ void on_thread_start(const char* name) noexcept
     GE_ASSERT(name != nullptr, "on_thread_start() needs a name");
     GE_ASSERT(current_fiber_context() == nullptr,
               "on_thread_start() called twice on this thread, or after a context was set on it");
-    static_cast<void>(name);  // kept by F1.4 (log) and F1.5 (Tracy) once they exist
 
     _mm_setcsr(_mm_getcsr() | kFtzDaz);
 
     t_thread_context = FiberContext{};
     set_current_fiber_context(&t_thread_context);
+
+    detail::log_thread_start(name);  // F1.4: the thread's log ring and its name in log lines
 }
 
 void on_thread_exit() noexcept
@@ -39,6 +41,7 @@ void on_thread_exit() noexcept
               "on_thread_exit() on a thread without its own context: it never ran on_thread_start(), or it is "
               "still on a fiber's context (switch back to the thread's own fiber and context first)");
 
+    detail::log_thread_exit();  // the writer empties and frees the ring
     set_current_fiber_context(nullptr);
 }
 

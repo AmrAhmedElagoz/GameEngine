@@ -23,7 +23,8 @@
 // the hooks os installs (F5), then calls abort(), so the crash handler runs. In
 // death-test mode it skips the debugger and exits with kAssertExitCode (D5).
 // The report names the macro, the expression, the file and line, and the message.
-// Until os installs its hooks, reports go to stderr.
+// It goes through the log (F1.4), after everything logged before it: to the
+// console (stderr) and every sink os adds.
 //
 // The check costs one compare and branch; the failure path is a cold,
 // non-inlined call. Messages use {fmt} format strings, checked at compile time,
@@ -42,7 +43,8 @@ inline constexpr int kAssertExitCode = 70;
 
 // What os plugs in (F5). Null members keep the default behavior.
 struct AssertHooks {
-    // Writes a finished report (default: stderr). os adds the log.
+    // Replaces where a finished report goes. Default: the log's sinks (F1.4),
+    // after the log is flushed.
     void (*write)(const char* text, usize length) = nullptr;
     // Prints the failing thread's call stack (F5.14). Default: none.
     void (*print_stack)() = nullptr;

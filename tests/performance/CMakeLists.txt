@@ -6,3 +6,8 @@ add_executable(ge_bench_os_locks os/lock_benchmark.cpp)
 target_link_libraries(ge_bench_os_locks PRIVATE ge::os ge::build_settings)
 set_target_properties(ge_bench_os_locks PROPERTIES FOLDER "tests/performance")
 _ge_link_runtime(ge_bench_os_locks)
+
+add_executable(ge_bench_base_log base/log_benchmark.cpp)
+target_link_libraries(ge_bench_base_log PRIVATE ge::base ge::os ge::build_settings)
+set_target_properties(ge_bench_base_log PROPERTIES FOLDER "tests/performance")
+_ge_link_runtime(ge_bench_base_log)
