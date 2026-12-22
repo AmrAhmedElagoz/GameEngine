@@ -42,9 +42,9 @@ using ThreadEntry = void (*)(void* user_data);
 // Fixed when the thread is created, because Linux does not let an ordinary user
 // raise a thread's priority, not even back to normal.
 enum class ThreadPriority : u8 {
-    low,     // background work: gives way to everything else
+    low,  // background work: gives way to everything else
     normal,
-    high,    // short, urgent work. Linux usually refuses it: the thread runs as normal
+    high,  // short, urgent work. Linux usually refuses it: the thread runs as normal
 };
 
 // A set of logical CPUs, numbered as in the CPU topology (F5.13): the kernel's CPU

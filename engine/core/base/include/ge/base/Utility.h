@@ -36,8 +36,8 @@ template <class T>
 }
 
 template <class T>
-GE_FORCEINLINE constexpr void swap(T& a, T& b) noexcept(
-    std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_assignable_v<T>)
+GE_FORCEINLINE constexpr void swap(T& a, T& b) noexcept(std::is_nothrow_move_constructible_v<T>
+                                                        && std::is_nothrow_move_assignable_v<T>)
 {
     T tmp = ge::move(a);
     a = ge::move(b);

@@ -119,7 +119,7 @@ Result<void> protect(void* address, usize size, PageAccess access) noexcept
 {
     GE_ASSERT(is_page_multiple(address, size), "protect({}, {}): not whole pages", address, size);
     const int flags = access == PageAccess::read_write ? PROT_READ | PROT_WRITE
-                      : access == PageAccess::read     ? PROT_READ
+        : access == PageAccess::read                   ? PROT_READ
                                                        : PROT_NONE;
     if (mprotect(address, size, flags) != 0) {
         const int code = errno;

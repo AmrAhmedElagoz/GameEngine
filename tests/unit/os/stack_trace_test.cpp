@@ -136,7 +136,7 @@ GE_NOINLINE u32 long_name_marker(u64* frames, u32 capacity)
 
 using LongName = AQuiteLongTemplateNameThatRepeatsInsideEachLevelOfNesting<1>;
 template <class T>
-using Nest = AQuiteLongTemplateNameThatRepeatsInsideEachLevelOfNesting<sizeof(T)>*(*)(T, T, T, T);
+using Nest = AQuiteLongTemplateNameThatRepeatsInsideEachLevelOfNesting<sizeof(T)>* (*)(T, T, T, T);
 using VeryLongName = Nest<Nest<Nest<LongName>>>;
 
 // Recurses depth times, then calls at_bottom. Not a tail call, and the depth is read at

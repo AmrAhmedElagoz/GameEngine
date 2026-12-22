@@ -57,7 +57,8 @@ struct Script {
     explicit Script(void (*run)(Script&), void* user = nullptr, usize stack_size = 64 * 1024) : body(run), data(user)
     {
         CHECK(caller.adopt_thread().has_value());
-        CHECK(fiber.create({.entry = &main, .user_data = this, .stack_size = stack_size, .name = "script"}).has_value());
+        CHECK(
+            fiber.create({.entry = &main, .user_data = this, .stack_size = stack_size, .name = "script"}).has_value());
     }
     void resume() { switch_fiber(caller, fiber); }
     void yield() { switch_fiber(fiber, caller); }
@@ -426,7 +427,9 @@ TEST_CASE("fiber: an entry function that returns is a fatal error in every confi
 
 namespace {
 
-void empty_body(Script&) {}
+void empty_body(Script&)
+{
+}
 
 void switch_to_self()
 {
@@ -571,7 +574,7 @@ void install_overflow_handler()
     stack.ss_sp = signal_stack;
     stack.ss_size = sizeof(signal_stack);
     sigaltstack(&stack, nullptr);
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = &report_overflow;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigaction(SIGSEGV, &action, nullptr);

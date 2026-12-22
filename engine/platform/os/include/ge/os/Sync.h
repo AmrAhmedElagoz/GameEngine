@@ -73,8 +73,7 @@ public:
     [[nodiscard]] bool try_lock() noexcept
     {
         u32 expected = kUnlocked;
-        return m_state.compare_exchange_strong(expected, kLocked, std::memory_order_acquire,
-                                               std::memory_order_relaxed);
+        return m_state.compare_exchange_strong(expected, kLocked, std::memory_order_acquire, std::memory_order_relaxed);
     }
 
     // Once this has released the lock it never reads the mutex again, so the next

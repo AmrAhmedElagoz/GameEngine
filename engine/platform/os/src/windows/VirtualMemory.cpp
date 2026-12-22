@@ -27,12 +27,9 @@ ErrorCode error_code(DWORD error)
     case ERROR_NOT_ENOUGH_MEMORY:
     case ERROR_OUTOFMEMORY:
     case ERROR_COMMITMENT_LIMIT:
-    case ERROR_NO_SYSTEM_RESOURCES:
-        return ErrorCode::out_of_memory;
-    case ERROR_PRIVILEGE_NOT_HELD:
-        return ErrorCode::permission_denied;
-    default:
-        return ErrorCode::invalid_argument;
+    case ERROR_NO_SYSTEM_RESOURCES: return ErrorCode::out_of_memory;
+    case ERROR_PRIVILEGE_NOT_HELD: return ErrorCode::permission_denied;
+    default: return ErrorCode::invalid_argument;
     }
 }
 
@@ -48,7 +45,7 @@ bool enable_lock_memory_privilege()
     privileges.PrivilegeCount = 1;
     privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
     bool enabled = LookupPrivilegeValueW(nullptr, L"SeLockMemoryPrivilege", &privileges.Privileges[0].Luid)
-                   && AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr);
+        && AdjustTokenPrivileges(token, FALSE, &privileges, 0, nullptr, nullptr);
     // AdjustTokenPrivileges succeeds without the privilege, and says so here.
     enabled = enabled && GetLastError() != ERROR_NOT_ALL_ASSIGNED;
     CloseHandle(token);
@@ -107,7 +104,7 @@ Result<void> protect(void* address, usize size, PageAccess access) noexcept
 {
     GE_ASSERT(is_page_multiple(address, size), "protect({}, {}): not whole pages", address, size);
     const DWORD flags = access == PageAccess::read_write ? PAGE_READWRITE
-                        : access == PageAccess::read     ? PAGE_READONLY
+        : access == PageAccess::read                     ? PAGE_READONLY
                                                          : PAGE_NOACCESS;
     DWORD old_flags = 0;
     if (!VirtualProtect(address, size, flags, &old_flags)) {

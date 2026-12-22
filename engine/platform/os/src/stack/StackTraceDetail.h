@@ -54,8 +54,9 @@ struct BothEnds {
     static bool visit(void* user_data, u64 address)
     {
         auto& self = *static_cast<BothEnds*>(user_data);
-        const u64 index = self.seen < kMaxStackFrames ? self.seen
-                                                      : kInnermostStackFrames + (self.seen - kInnermostStackFrames) % kRing;
+        const u64 index = self.seen < kMaxStackFrames
+            ? self.seen
+            : kInnermostStackFrames + (self.seen - kInnermostStackFrames) % kRing;
         Address(self.frames[index]) = address;
         ++self.seen;
         return true;

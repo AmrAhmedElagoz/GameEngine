@@ -94,8 +94,8 @@ DeathOutcome spawn_self(const std::string& filter)
     startup.hStdOutput = write_end;
     startup.hStdError = write_end;
     PROCESS_INFORMATION process{};
-    const BOOL created =
-        CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup, &process);
+    const BOOL created = CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &startup,
+                                        &process);
     CloseHandle(write_end);
     if (!created) {
         CloseHandle(read_end);

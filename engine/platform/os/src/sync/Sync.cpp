@@ -93,9 +93,18 @@ constexpr u32 kWriter = kHolders;
 constexpr u32 kReadersAsleep = u32{1} << 15;
 constexpr u32 kWaitingWriter = u32{1} << 16;
 
-constexpr bool is_free(u32 state) noexcept { return (state & kHolders) == 0; }
-constexpr bool has_waiting_writer(u32 state) noexcept { return state >= kWaitingWriter; }
-constexpr bool can_read(u32 state) noexcept { return !has_waiting_writer(state) && (state & kHolders) < kWriter - 1; }
+constexpr bool is_free(u32 state) noexcept
+{
+    return (state & kHolders) == 0;
+}
+constexpr bool has_waiting_writer(u32 state) noexcept
+{
+    return state >= kWaitingWriter;
+}
+constexpr bool can_read(u32 state) noexcept
+{
+    return !has_waiting_writer(state) && (state & kHolders) < kWriter - 1;
+}
 
 }  // namespace
 

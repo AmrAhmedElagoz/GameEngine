@@ -35,8 +35,7 @@ Unexpected<Error> last_error() noexcept
 Result<FiberStack> allocate_fiber_stack(usize size) noexcept
 {
     const usize usable = (size + kPageSize - 1) & ~(kPageSize - 1);
-    u8* const region =
-        static_cast<u8*>(VirtualAlloc(nullptr, kBelowStack + usable, MEM_RESERVE, PAGE_READWRITE));
+    u8* const region = static_cast<u8*>(VirtualAlloc(nullptr, kBelowStack + usable, MEM_RESERVE, PAGE_READWRITE));
     if (region == nullptr) {
         return last_error();
     }

@@ -76,19 +76,19 @@ void initialize_test_process();  // test main(): dialogs off, death-test mode
 #define GE_TEST_STRINGIFY_(x) #x
 #define GE_TEST_STRINGIFY(x) GE_TEST_STRINGIFY_(x)
 
-#define GE_EXPECT_DEATH(statement, expected_text)                                                  \
-    do {                                                                                           \
-        static constexpr const char* ge_death_id = __FILE__ ":" GE_TEST_STRINGIFY(__LINE__);       \
-        if (::ge::test::in_death_test_child()) {                                                   \
-            if (::ge::test::is_death_test_for(ge_death_id)) {                                      \
-                statement;                                                                         \
-                ::ge::test::death_statement_returned(ge_death_id);                                 \
-            }                                                                                      \
-        } else if (!::ge::test::death_tests_skipped()) {                                           \
-            const ::ge::test::DeathOutcome ge_death = ::ge::test::run_death_test(ge_death_id);     \
-            INFO("death test child output:\n" << ge_death.output);                                 \
-            CHECK(ge_death.started);                                                               \
-            CHECK(ge_death.exit_code == ::ge::kAssertExitCode);                                    \
-            CHECK(ge_death.contains(expected_text));                                               \
-        }                                                                                          \
+#define GE_EXPECT_DEATH(statement, expected_text)                                              \
+    do {                                                                                       \
+        static constexpr const char* ge_death_id = __FILE__ ":" GE_TEST_STRINGIFY(__LINE__);   \
+        if (::ge::test::in_death_test_child()) {                                               \
+            if (::ge::test::is_death_test_for(ge_death_id)) {                                  \
+                statement;                                                                     \
+                ::ge::test::death_statement_returned(ge_death_id);                             \
+            }                                                                                  \
+        } else if (!::ge::test::death_tests_skipped()) {                                       \
+            const ::ge::test::DeathOutcome ge_death = ::ge::test::run_death_test(ge_death_id); \
+            INFO("death test child output:\n" << ge_death.output);                             \
+            CHECK(ge_death.started);                                                           \
+            CHECK(ge_death.exit_code == ::ge::kAssertExitCode);                                \
+            CHECK(ge_death.contains(expected_text));                                           \
+        }                                                                                      \
     } while (false)

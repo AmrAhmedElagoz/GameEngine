@@ -3,9 +3,9 @@
 
 #include <doctest/doctest.h>
 
+#include <SDL3/SDL.h>
 #include <fmt/base.h>      // D3/D19: the only {fmt} header public engine headers may use
 #include <tracy/TracyC.h>  // R17: Tracy's C API, light enough for core headers
-#include <SDL3/SDL.h>
 
 #if defined(GE_TEST_HAS_MIMALLOC)
 #    include <mimalloc.h>
@@ -75,7 +75,7 @@ TEST_CASE("SDL3: pinned version and the video drivers the gate needs are built i
     }
     CHECK(offscreen);  // F7.2 scripted input test
 #if defined(__linux__)
-    CHECK(x11);        // D15: both display servers
+    CHECK(x11);  // D15: both display servers
     CHECK(wayland);
     static_cast<void>(windows);
 #elif defined(_WIN32)

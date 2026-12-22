@@ -54,19 +54,26 @@ struct Feature {
 
 // x86-64-v2 (also required by v3).
 constexpr Feature kV2Features[] = {
-    {"SSE3", 1, 0, kEcx, 0},     {"SSSE3", 1, 0, kEcx, 9},
-    {"CMPXCHG16B", 1, 0, kEcx, 13}, {"SSE4.1", 1, 0, kEcx, 19},
-    {"SSE4.2", 1, 0, kEcx, 20},  {"POPCNT", 1, 0, kEcx, 23},
+    {"SSE3", 1, 0, kEcx, 0},
+    {"SSSE3", 1, 0, kEcx, 9},
+    {"CMPXCHG16B", 1, 0, kEcx, 13},
+    {"SSE4.1", 1, 0, kEcx, 19},
+    {"SSE4.2", 1, 0, kEcx, 20},
+    {"POPCNT", 1, 0, kEcx, 23},
     {"LAHF-SAHF", 0x80000001u, 0, kEcx, 0},
 };
 
 // x86-64-v3 additions. OSXSAVE is checked here too: AVX state is usable only if
 // the OS saves it, which XGETBV confirms below.
 constexpr Feature kV3Features[] = {
-    {"AVX", 1, 0, kEcx, 28},     {"AVX2", 7, 0, kEbx, 5},
-    {"BMI1", 7, 0, kEbx, 3},     {"BMI2", 7, 0, kEbx, 8},
-    {"F16C", 1, 0, kEcx, 29},    {"FMA", 1, 0, kEcx, 12},
-    {"LZCNT", 0x80000001u, 0, kEcx, 5}, {"MOVBE", 1, 0, kEcx, 22},
+    {"AVX", 1, 0, kEcx, 28},
+    {"AVX2", 7, 0, kEbx, 5},
+    {"BMI1", 7, 0, kEbx, 3},
+    {"BMI2", 7, 0, kEbx, 8},
+    {"F16C", 1, 0, kEcx, 29},
+    {"FMA", 1, 0, kEcx, 12},
+    {"LZCNT", 0x80000001u, 0, kEcx, 5},
+    {"MOVBE", 1, 0, kEcx, 22},
     {"OSXSAVE", 1, 0, kEcx, 27},
 };
 
@@ -127,8 +134,7 @@ void report(const Message& message)
     // under the loader lock (R18).
     if (HMODULE user32 = LoadLibraryA("user32.dll")) {
         using MessageBoxFn = int(WINAPI*)(HWND, LPCSTR, LPCSTR, UINT);
-        auto box = reinterpret_cast<MessageBoxFn>(
-            reinterpret_cast<void*>(GetProcAddress(user32, "MessageBoxA")));
+        auto box = reinterpret_cast<MessageBoxFn>(reinterpret_cast<void*>(GetProcAddress(user32, "MessageBoxA")));
         if (box != nullptr) {
             box(nullptr, message.text, "Unsupported CPU", MB_OK | MB_ICONERROR);
         }

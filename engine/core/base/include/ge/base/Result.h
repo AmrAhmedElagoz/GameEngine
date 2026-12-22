@@ -74,8 +74,8 @@ class [[nodiscard]] Result {
         && std::is_trivially_move_constructible_v<E> && std::is_trivially_move_assignable_v<T>
         && std::is_trivially_move_assignable_v<E> && std::is_trivially_destructible_v<T>
         && std::is_trivially_destructible_v<E>;
-    static constexpr bool trivially_destructible =
-        std::is_trivially_destructible_v<T> && std::is_trivially_destructible_v<E>;
+    static constexpr bool trivially_destructible = std::is_trivially_destructible_v<T>
+        && std::is_trivially_destructible_v<E>;
 
 public:
     using value_type = T;
@@ -128,8 +128,7 @@ public:
     constexpr Result(Result&&)
         requires trivially_movable
     = default;
-    Result(Result&& other) noexcept(std::is_nothrow_move_constructible_v<T>
-                                    && std::is_nothrow_move_constructible_v<E>)
+    Result(Result&& other) noexcept(std::is_nothrow_move_constructible_v<T> && std::is_nothrow_move_constructible_v<E>)
         requires(!trivially_movable && std::is_move_constructible_v<T> && std::is_move_constructible_v<E>)
         : m_has_value(other.m_has_value)
     {

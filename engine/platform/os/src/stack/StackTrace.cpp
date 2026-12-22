@@ -57,7 +57,7 @@ void write_to_stderr(void*, const char* line, usize length)
     detail::write_stderr("\n", 1);
 }
 
-constinit Mutex g_print_lock;      // traces of two threads do not interleave
+constinit Mutex g_print_lock;  // traces of two threads do not interleave
 thread_local bool t_printing = false;
 
 }  // namespace

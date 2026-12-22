@@ -91,9 +91,18 @@ void check_exclusive(Lock& lock)
 
 TEST_CASE("Mutex, SpinLock and RWLock let one thread in at a time")
 {
-    SUBCASE("Mutex") { check_exclusive(g_mutex); }
-    SUBCASE("SpinLock") { check_exclusive(g_spin_lock); }
-    SUBCASE("RWLock") { check_exclusive(g_rw_lock); }
+    SUBCASE("Mutex")
+    {
+        check_exclusive(g_mutex);
+    }
+    SUBCASE("SpinLock")
+    {
+        check_exclusive(g_spin_lock);
+    }
+    SUBCASE("RWLock")
+    {
+        check_exclusive(g_rw_lock);
+    }
 }
 
 TEST_CASE("Mutex: threads that sleep are woken")
