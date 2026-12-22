@@ -17,3 +17,4 @@ set_target_properties(ge_test_main PROPERTIES FOLDER "tests")
 
 add_subdirectory(unit)
 add_subdirectory(build)   # build-policy tests (F0.2), after unit: they use ge_test_base
+add_subdirectory(performance)

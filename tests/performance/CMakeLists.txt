@@ -1,0 +1,8 @@
+# Benchmarks. Minimal until ge_add_benchmark() exists (F0.8): plain programs that print
+# their results. Built everywhere, run by hand or by a CI step, never by ctest.
+# Use the Profile or Shipping configuration.
+
+add_executable(ge_bench_os_locks os/lock_benchmark.cpp)
+target_link_libraries(ge_bench_os_locks PRIVATE ge::os ge::build_settings)
+set_target_properties(ge_bench_os_locks PROPERTIES FOLDER "tests/performance")
+_ge_link_runtime(ge_bench_os_locks)

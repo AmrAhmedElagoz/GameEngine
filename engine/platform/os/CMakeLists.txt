@@ -6,7 +6,8 @@
 ge_add_module(os
     LAYER platform
     DEPS base
-    PRIVATE_LIBS ge3p::sdl3 ge3p::cpptrace ge3p::fcontext)
+    PRIVATE_LIBS ge3p::sdl3 ge3p::cpptrace ge3p::fcontext
+        $<$<PLATFORM_ID:Windows>:synchronization>)   # WaitOnAddress (F5.7)
 
 # D11: the fiber backend, for fiber_backend_name(). fcontext is the only one so far
 # (cmake/GEOptions.cmake checks the value).
