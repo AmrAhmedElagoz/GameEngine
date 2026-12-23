@@ -15,8 +15,9 @@
 //   }
 //
 // What base does in them so far:
-//   - the thread's whole MXCSR set to one value, FTZ/DAZ on (D10). Every engine thread
-//     has exactly the same bits, since fibers run with their thread's (D11);
+//   - the thread's floating-point mode set (D10): MXCSR with FTZ/DAZ on, and the x87
+//     control word. Every engine thread has exactly the same, since fibers run with
+//     their thread's (D11);
 //   - the thread's own default FiberContext made the current context (F1.6);
 //   - the thread's log ring (F1.4; the name, cut to 15 bytes, appears in its log
 //     lines; at exit the writer empties and frees the ring);

@@ -2,13 +2,18 @@
 
 #include "ge/base/ThreadHooks.h"
 
-#include <xmmintrin.h>  // _mm_getcsr / _mm_setcsr
-
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
 #include "log/LogInternal.h"
+
+// D10: the engine's floating-point mode (MXCSR and the x87 control word) for the
+// calling thread, the same as the main thread's. It lives with the CPU check
+// (baseline/cpu_check.cpp), the one file in base allowed OS macros (R18), because the
+// x87 default differs by OS. Fibers run with their thread's mode, so every engine
+// thread must have exactly the same.
+extern "C" void ge_cpu_check_apply_float_mode();
 
 namespace ge {
 namespace {
@@ -16,14 +21,6 @@ namespace {
 // The thread's default context. Constant-initialized and trivially destructible, so
 // it needs no thread-local wrapper call and nothing runs for it at thread exit.
 constinit thread_local FiberContext t_thread_context{};
-
-// D10: the whole MXCSR, the same value as the main thread's (baseline/cpu_check.cpp):
-// flush to zero (bit 15) and denormals are zero (bit 6) on, every exception masked
-// (bits 7-12), round to nearest, no sticky flags. Set, not OR-ed in: a Linux thread
-// inherits its creator's rounding mode and masks, a Windows thread starts at 0x1F80.
-// Fibers do not carry MXCSR (fcontext with BOOST_USE_TSX), so a fiber runs with the
-// bits of whichever thread resumes it, and every engine thread must have the same.
-constexpr unsigned kMxcsr = 0x9FC0u;
 
 }  // namespace
 
@@ -33,7 +30,7 @@ void on_thread_start(const char* name) noexcept
     GE_ASSERT(current_fiber_context() == nullptr,
               "on_thread_start() called twice on this thread, or after a context was set on it");
 
-    _mm_setcsr(kMxcsr);
+    ge_cpu_check_apply_float_mode();
 
     t_thread_context = FiberContext{};
     // F2.2: a counter slot, before anything here allocates (the log ring below). With
