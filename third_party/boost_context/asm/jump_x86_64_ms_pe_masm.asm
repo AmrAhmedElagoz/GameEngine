@@ -90,8 +90,10 @@ jump_fcontext PROC BOOST_CONTEXT_EXPORT FRAME
     ; prepare stack
     lea rsp, [rsp-0118h]
 
-IFNDEF BOOST_USE_TSX
     ; save XMM storage
+    ; GE patch: XMM6-15 are callee-saved in the Windows x64 ABI, so they are saved
+    ; whatever BOOST_USE_TSX says; only MXCSR and the x87 control word depend on it
+    ; (third_party/deps.lock, "patches")
     movaps  [rsp], xmm6
     movaps  [rsp+010h], xmm7
     movaps  [rsp+020h], xmm8
@@ -102,6 +104,7 @@ IFNDEF BOOST_USE_TSX
     movaps  [rsp+070h], xmm13
     movaps  [rsp+080h], xmm14
     movaps  [rsp+090h], xmm15
+IFNDEF BOOST_USE_TSX
     ; save MMX control- and status-word
     stmxcsr  [rsp+0a0h]
     ; save x87 control-word
@@ -140,8 +143,7 @@ ENDIF
     ; restore RSP (pointing to context-data) from RDX
     mov  rsp, rdx
 
-IFNDEF BOOST_USE_TSX
-    ; restore XMM storage
+    ; restore XMM storage (GE patch: always, see above)
     movaps  xmm6, [rsp]
     movaps  xmm7, [rsp+010h]
     movaps  xmm8, [rsp+020h]
@@ -152,6 +154,7 @@ IFNDEF BOOST_USE_TSX
     movaps  xmm13, [rsp+070h]
     movaps  xmm14, [rsp+080h]
     movaps  xmm15, [rsp+090h]
+IFNDEF BOOST_USE_TSX
     ; restore MMX control- and status-word
     ldmxcsr  [rsp+0a0h]
     ; save x87 control-word

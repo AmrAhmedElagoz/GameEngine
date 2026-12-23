@@ -74,7 +74,6 @@ struct Script {
     }
 };
 
-constexpr u32 kFtzDaz = 0x8040;
 constexpr u32 kMxcsrModes = 0xFFC0;  // everything but the sticky exception flags
 
 u32 mxcsr_modes()
@@ -169,15 +168,14 @@ TEST_CASE("fiber: integer and floating-point locals survive switches")
     CHECK(inner.result == mix_locals(inner, [] {}));
 }
 
-TEST_CASE("fiber: a new fiber starts with FTZ/DAZ and default control words, whoever creates it (D10)")
+// fcontext is built with BOOST_USE_TSX: a switch does not carry the floating-point
+// mode, so a fiber runs with its thread's (Fiber.h).
+TEST_CASE("fiber: a fiber runs with the floating-point mode of the thread that resumes it")
 {
     const unsigned saved = _mm_getcsr();
-    _mm_setcsr(0x1F80 | 0x6000);  // FTZ/DAZ off, round toward zero
 #if GE_COMPILER_CLANG || GE_COMPILER_GCC
     const u16 saved_x87 = x87_control();
-    set_x87_control(static_cast<u16>(saved_x87 | 0x0C00));  // round toward zero
 #endif
-
     struct Seen {
         u32 mxcsr = 0;
         u16 x87 = 0;
@@ -191,44 +189,35 @@ TEST_CASE("fiber: a new fiber starts with FTZ/DAZ and default control words, who
 #endif
         },
         &seen);
-    script.resume();
-    const u32 creator_after = mxcsr_modes();
 
+    // Set after create(): what counts is the thread's mode when the fiber runs.
+    _mm_setcsr(0x1F80 | 0x6000);  // FTZ/DAZ off, round toward zero
 #if GE_COMPILER_CLANG || GE_COMPILER_GCC
-    const u16 creator_x87_after = x87_control();
+    set_x87_control(static_cast<u16>(saved_x87 | 0x0C00));  // round toward zero
+#endif
+    script.resume();
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
     set_x87_control(saved_x87);
-#    if defined(_WIN32)
-    CHECK((seen.x87 & 0x0F3F) == 0x023F);  // 53-bit precision, round to nearest
-#    else
-    CHECK((seen.x87 & 0x0F3F) == 0x033F);  // 64-bit precision, round to nearest
-#    endif
-    CHECK((creator_x87_after & 0x0C00) == 0x0C00);
+    CHECK((seen.x87 & 0x0C00) == 0x0C00);
 #endif
     _mm_setcsr(saved);
-    CHECK(seen.mxcsr == (0x1F80 | kFtzDaz));
-    CHECK(creator_after == (0x1F80 | 0x6000));  // the creator keeps its own mode
+    CHECK(seen.mxcsr == (0x1F80 | 0x6000));
 }
 
-TEST_CASE("fiber: the floating-point mode belongs to the fiber")
+TEST_CASE("fiber: the sticky exception flags belong to the thread, not the fiber")
 {
+    constexpr u32 kInexact = 0x20;
     const unsigned saved = _mm_getcsr();
-    struct Seen {
-        u32 after_switch = 0;
-    } seen;
-    Script script(
-        [](Script& s) {
-            _mm_setcsr(0x1F80 | 0x2000);  // round down
-            s.yield();
-            static_cast<Seen*>(s.data)->after_switch = mxcsr_modes();
-        },
-        &seen);
-    const u32 mine = mxcsr_modes();
+    _mm_setcsr(saved & ~0x3Fu);
+    Script script([](Script& s) {
+        _mm_setcsr(_mm_getcsr() | kInexact);  // what any rounded result leaves behind
+        s.yield();
+    });
     script.resume();
-    const u32 mine_after = mxcsr_modes();
+    const bool flag_seen = (_mm_getcsr() & kInexact) != 0;  // no assert: only the modes are checked
     script.resume();
     _mm_setcsr(saved);
-    CHECK(mine_after == mine);
-    CHECK(seen.after_switch == (0x1F80 | 0x2000));
+    CHECK(flag_seen);
 }
 
 // --- The stack ------------------------------------------------------------------------
@@ -466,6 +455,28 @@ void resume_adopted_elsewhere()
     script.resume();
 }
 
+// A fiber changes the rounding mode and switches away without putting it back: the
+// thread comes back from switch_fiber() with other control bits.
+void change_rounding_and_switch()
+{
+    Script script([](Script& s) {
+        _mm_setcsr(_mm_getcsr() ^ 0x2000);  // round down instead of to nearest
+        s.yield();
+    });
+    script.resume();
+}
+
+#    if GE_COMPILER_CLANG || GE_COMPILER_GCC
+void change_x87_and_switch()
+{
+    Script script([](Script& s) {
+        set_x87_control(static_cast<u16>(x87_control() ^ 0x0C00));  // round toward zero
+        s.yield();
+    });
+    script.resume();
+}
+#    endif
+
 void destroy_running()
 {
     Script script([](Script& s) { s.fiber.destroy(); });
@@ -492,6 +503,10 @@ TEST_CASE("fiber: misuse of switch_fiber() is caught in Debug and Development")
     GE_EXPECT_DEATH(switch_to_empty(), "to is empty");
     GE_EXPECT_DEATH(switch_from_suspended(), "from is not the running fiber");
     GE_EXPECT_DEATH(resume_adopted_elsewhere(), "resumed on another thread");
+    GE_EXPECT_DEATH(change_rounding_and_switch(), "floating-point control bits");
+#    if GE_COMPILER_CLANG || GE_COMPILER_GCC
+    GE_EXPECT_DEATH(change_x87_and_switch(), "floating-point control bits");
+#    endif
 }
 
 TEST_CASE("fiber: misuse of create() and destroy() is caught in Debug and Development")

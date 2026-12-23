@@ -51,10 +51,16 @@ target_include_directories(ge3p_rapidhash SYSTEM INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/rapidhash/include")
 
 # --- Boost.Context fcontext assembly (D11), x86-64 -------------------------------
-# The fcontext fiber backend (GE_FIBER_BACKEND=fcontext, owned by os): the Linux
-# fallback, and on Windows a second implementation to check the others against.
+# The fcontext fiber backend (GE_FIBER_BACKEND=fcontext, owned by os), on both OSes.
 # Also a test-only fiber for the F1.6 thread-migration test. No Boost dependency:
 # only the assembly files are vendored.
+#
+# BOOST_USE_TSX is Boost's own switch: a jump neither saves nor restores MXCSR and the
+# x87 control word. Restoring MXCSR cost up to 48 ns per switch (65 ns on Windows)
+# whenever the two sides' sticky exception flags differed, which ordinary math causes
+# all the time. Every engine thread has the same control bits (D10), so a fiber runs
+# with its thread's; os asserts in Debug and Development that a switch never changes
+# them (os/KT.md).
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     if(NOT MSVC)
         add_library(ge3p_fcontext STATIC
@@ -75,6 +81,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         # The .asm files expect it: empty means "do not export from a DLL".
         target_compile_definitions(ge3p_fcontext PRIVATE BOOST_CONTEXT_EXPORT=)
     endif()
+    target_compile_definitions(ge3p_fcontext PRIVATE BOOST_USE_TSX)
     add_library(ge3p::fcontext ALIAS ge3p_fcontext)
     set_target_properties(ge3p_fcontext PROPERTIES LINKER_LANGUAGE C FOLDER "third_party")
 endif()

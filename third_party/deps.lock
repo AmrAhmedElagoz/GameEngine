@@ -82,8 +82,8 @@
       "used_for": "fcontext x86-64 assembly only: System V, and Windows for clang-cl (clang_gas) and MSVC (masm); LICENSE_1_0.txt from boostorg/boost at boost-1.93.0 (7b29ce9925907d4aa7c464f17207b49dd1c02d76)",
       "files": {
         "LICENSE_1_0.txt": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
-        "asm/jump_x86_64_ms_pe_clang_gas.S": "ca90fad858902ef92bb60d0da2976524ec8800434249449f5e21d981fc0f2f31",
-        "asm/jump_x86_64_ms_pe_masm.asm": "5c761f01100358473196d9d0d1460ec4dec6029ad1c21736f5763777495180da",
+        "asm/jump_x86_64_ms_pe_clang_gas.S": "993c23fb5111d9ffcd5fb5ae9f17d61998c9c87ebf7d0347a4f6945913fb7dcb",
+        "asm/jump_x86_64_ms_pe_masm.asm": "eb27191ddca707a051928bb7d61f9c3e7b8db6445f956a31e637d06784323eb6",
         "asm/jump_x86_64_sysv_elf_gas.S": "560c7fa5b5c4476999e50e54a6b14efaddb7c7f42a8de8165cd1336c71c93ef0",
         "asm/make_x86_64_ms_pe_clang_gas.S": "da8b321a6fdec563053913a17c0d8f635fc7aeb25276911bdf690a91ead84594",
         "asm/make_x86_64_ms_pe_masm.asm": "d011c52e25571c646cb317cd184294d1b7b3cb7bd48eb8ba7519e2cf3186bcb9",
@@ -92,6 +92,9 @@
       },
       "license_files": [
         "LICENSE_1_0.txt"
+      ],
+      "patches": [
+        "asm/jump_x86_64_ms_pe_clang_gas.S, asm/jump_x86_64_ms_pe_masm.asm: XMM6-15 are saved and restored whether or not BOOST_USE_TSX is defined; upstream skips them with it, which breaks the Windows x64 ABI (they are callee-saved). Only MXCSR and the x87 control word stay conditional. The engine builds fcontext with BOOST_USE_TSX (engine/platform/os/KT.md, 2026-12-23). The hashes above are of the patched files; redo the patch when upgrading."
       ]
     },
     {

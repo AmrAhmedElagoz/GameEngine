@@ -6,6 +6,8 @@
 
 #include "ge/os/Fiber.h"
 
+#include <xmmintrin.h>  // _mm_getcsr, for the Debug check of the floating-point control bits
+
 #include "common/Sanitizers.h"
 #include "fiber/FiberPlatform.h"
 
@@ -44,23 +46,35 @@ using detail::FiberStack;
 // wrapping around for absurd sizes.
 constexpr usize kMaxStackSize = usize{1} << 48;
 
-// D10: all exceptions masked, round to nearest, FTZ and DAZ on.
-constexpr u32 kStartMxcsr = 0x1F80 | 0x8000 | 0x0040;
-
-// Where make_fcontext leaves the fields a new fiber must start with, as offsets
-// from the context (the tables in third_party/boost_context/asm/). The files are
-// pinned; fiber_test.cpp checks the results.
+// Where make_fcontext leaves the TIB stack fields a new fiber must start with, as
+// offsets from the context (the tables in third_party/boost_context/asm/). The files
+// are pinned; fiber_test.cpp checks the results.
 #if GE_PLATFORM_WINDOWS
-constexpr usize kMxcsrOffset = 0xA0;
-constexpr usize kX87Offset = 0xA4;
-constexpr usize kDeallocationStackOffset = 0xB8;  // the TIB stack fields
+constexpr usize kDeallocationStackOffset = 0xB8;
 constexpr usize kStackLimitOffset = 0xC0;
 constexpr usize kStackBaseOffset = 0xC8;
-constexpr u16 kStartX87 = 0x027F;  // 53-bit precision, the Windows x64 default
-#else
-constexpr usize kMxcsrOffset = 0x0;
-constexpr usize kX87Offset = 0x4;
-constexpr u16 kStartX87 = 0x037F;  // 64-bit precision, the System V default
+#endif
+
+#if GE_ENABLE_ASSERTS
+// The floating-point control bits: MXCSR without its sticky exception flags, and the
+// x87 control word. fcontext is built with BOOST_USE_TSX, so a switch does not carry
+// them: a fiber runs with its thread's, and every engine thread has the same (D10).
+struct FloatControl {
+    u32 mxcsr = 0;
+    u16 x87 = 0;
+
+    static FloatControl read() noexcept
+    {
+        FloatControl control;
+        control.mxcsr = _mm_getcsr() & ~u32{0x3F};
+#    if GE_COMPILER_CLANG || GE_COMPILER_GCC
+        asm volatile("fnstcw %0" : "=m"(control.x87));
+#    endif
+        return control;
+    }
+
+    bool operator==(const FloatControl&) const = default;
+};
 #endif
 
 #if GE_PLATFORM_WINDOWS
@@ -171,12 +185,22 @@ struct FiberAccess {
 #if GE_PLATFORM_WINDOWS
         const TebStackFields teb_fields = TebStackFields::read();
 #endif
+#if GE_ENABLE_ASSERTS
+        const FloatControl control = FloatControl::read();
+#endif
         const ge_fcontext_transfer transfer = jump_fcontext(to.m_context, &to);
         // Something switched back to from, possibly on another thread.
 #if GE_PLATFORM_WINDOWS
         teb_fields.write();
 #endif
-        return finish_switch(from, transfer.previous, fake_stack);
+        void* const received = finish_switch(from, transfer.previous, fake_stack);
+#if GE_ENABLE_ASSERTS
+        GE_ASSERT(FloatControl::read() == control,
+                  "switch_fiber: the floating-point control bits (MXCSR modes or the x87 control word) changed while "
+                  "this fiber was suspended: code on another fiber changed them and switched away, or the fiber was "
+                  "resumed on a thread with other bits (every engine thread has the same, D10)");
+#endif
+        return received;
     }
 
     // Where a new fiber starts; make_fcontext points here.
@@ -217,10 +241,6 @@ Result<void> Fiber::create(const FiberDesc& desc) noexcept
     *record = {desc.entry, desc.user_data};
     m_context = make_fcontext(record, stack->size - sizeof(EntryRecord), &detail::FiberAccess::first_entry);
 
-    // make_fcontext copies the creating thread's floating-point mode. A fiber must
-    // not depend on who created it (D10, D11).
-    store_field(m_context, kMxcsrOffset, kStartMxcsr);
-    store_field(m_context, kX87Offset, kStartX87);
 #if GE_PLATFORM_WINDOWS
     // The TIB stack fields while the fiber runs. make_fcontext sets the deallocation
     // stack to the bottom of the usable part; the kernel needs the bottom of the
