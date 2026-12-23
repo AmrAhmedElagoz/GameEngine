@@ -1,6 +1,6 @@
 #pragma once
 
-// Allocator policies (F2.1, D7). DRAFT FOR REVIEW (stream C builds F3 on it).
+// Allocator policies (F2.1, D7). Reviewed by stream C, which builds F3 on it.
 //
 // Containers take their allocator as a template parameter, Array<T, Alloc =
 // HeapAlloc<>>, and store it with GE_NO_UNIQUE_ADDRESS, so a stateless policy
@@ -30,6 +30,13 @@
 //       inside InlineAlloc's or FixedAlloc's own buffer) means move the
 //       elements into storage from the new allocator. Not in the plan's
 //       contract; added so containers can move without knowing the policy.
+//   static constexpr usize kInlineBytes                         (optional)
+//       Only on the policies with an inline buffer (InlineAlloc, FixedAlloc):
+//       the buffer's size. A growing container detects it with requires and
+//       takes the whole buffer on its first allocation, so it never grows
+//       inside the buffer. Doubling would fail there: past the buffer
+//       try_grow_in_place returns false, and while the block is in use the next
+//       allocate goes to the fallback (InlineAlloc) or is fatal (FixedAlloc).
 //
 // Copying or moving a policy object never copies an inline buffer's contents:
 // a copy starts empty. Containers move their elements themselves.
@@ -148,6 +155,8 @@ class InlineAlloc {
     static_assert(std::is_empty_v<Fallback>, "InlineAlloc's fallback must be a stateless policy");
 
 public:
+    static constexpr usize kInlineBytes = Bytes;
+
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
     {
         if (m_block.fits(size, align)) {
@@ -179,6 +188,8 @@ private:
 template <usize Bytes, usize Align = alignof(std::max_align_t)>
 class FixedAlloc {
 public:
+    static constexpr usize kInlineBytes = Bytes;
+
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
     {
         if (GE_UNLIKELY(!m_block.fits(size, align))) {

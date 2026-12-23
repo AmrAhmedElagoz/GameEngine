@@ -53,7 +53,7 @@ public:
     void push_back(const T& value)
     {
         if (m_size == m_capacity) {
-            reserve(m_capacity == 0 ? 4 : m_capacity * 2);
+            reserve(m_capacity == 0 ? first_capacity() : m_capacity * 2);
         }
         ::new (static_cast<void*>(m_data + m_size)) T(value);
         ++m_size;
@@ -89,6 +89,19 @@ public:
     [[nodiscard]] usize grown_in_place() const { return m_grown_in_place; }
 
 private:
+    // A policy with an inline buffer (kInlineBytes) gives the whole buffer at
+    // once: the array never grows inside it, so doubling cannot overshoot a
+    // FixedAlloc (8 -> 16 elements with room for 10 would be fatal).
+    static constexpr usize first_capacity()
+    {
+        if constexpr (requires { Alloc::kInlineBytes; }) {
+            if constexpr (Alloc::kInlineBytes / sizeof(T) > 0) {
+                return Alloc::kInlineBytes / sizeof(T);
+            }
+        }
+        return 4;
+    }
+
     void clear_and_free()
     {
         for (usize i = 0; i < m_size; ++i) {
@@ -121,6 +134,14 @@ static_assert(sizeof(ArrayLayout<ge::HeapAlloc<>>) == 3 * sizeof(void*));
 static_assert(sizeof(ArrayLayout<ge::HeapAlloc<ge::MemoryTag::containers>>) == 3 * sizeof(void*));
 static_assert(sizeof(ArrayLayout<ge::FrameAlloc>) == 3 * sizeof(void*));
 static_assert(sizeof(ArrayLayout<ge::AllocatorRef>) == 4 * sizeof(void*));
+
+// kInlineBytes: on the inline policies only, optional in the concept; detected
+// the way F3's containers detect it.
+template <class A>
+concept HasInlineBytes = requires { A::kInlineBytes; };
+static_assert(ge::InlineAlloc<40>::kInlineBytes == 40 && ge::FixedAlloc<24, 8>::kInlineBytes == 24);
+static_assert(HasInlineBytes<ge::InlineAlloc<40>> && HasInlineBytes<ge::FixedAlloc<24, 8>>);
+static_assert(!HasInlineBytes<ge::HeapAlloc<>> && !HasInlineBytes<ge::FrameAlloc> && !HasInlineBytes<ge::AllocatorRef>);
 
 // A counting IAllocator for AllocatorRef.
 class CountingAllocator final : public ge::IAllocator {
@@ -233,7 +254,7 @@ TEST_CASE("one array implementation works with every implemented policy")
     ExampleArray<int, ge::InlineAlloc<16 * sizeof(int), alignof(int)>> small;
     fill_and_check(small, 16);  // fits inline: never touches the heap
     CHECK(inside(small.data(), &small, sizeof(small)));
-    CHECK(small.grown_in_place() > 0);  // 4 -> 8 -> 16 elements, same buffer
+    CHECK(small.grown_in_place() == 0);  // the whole buffer at the first push (kInlineBytes)
 
     ExampleArray<int, ge::InlineAlloc<16 * sizeof(int), alignof(int)>> spills;
     fill_and_check(spills, 20);  // past the inline block: falls back to the heap
@@ -242,6 +263,12 @@ TEST_CASE("one array implementation works with every implemented policy")
     ExampleArray<int, ge::FixedAlloc<64 * sizeof(int), alignof(int)>> fixed;
     fill_and_check(fixed, 64);
     CHECK(inside(fixed.data(), &fixed, sizeof(fixed)));
+
+    // Room for 10: doubling from 4 would reach 8, then ask for 16 at the 9th push
+    // and stop the program; with kInlineBytes the first push takes all 10.
+    ExampleArray<int, ge::FixedAlloc<10 * sizeof(int), alignof(int)>> ten;
+    fill_and_check(ten, 10);
+    CHECK(inside(ten.data(), &ten, sizeof(ten)));
 
     CountingAllocator counting;
     {
