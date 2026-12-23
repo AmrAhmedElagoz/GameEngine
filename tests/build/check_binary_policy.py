@@ -69,9 +69,11 @@ def check_mimalloc_tls_readers(a):
     """D11: no function outside mimalloc and base's heap reads mimalloc's thread-locals.
 
     In an executable, x86-64 TLS is local-exec or initial-exec relaxed to it: a variable
-    is at %fs:(st_value - the TLS block's size rounded up to its alignment). objdump
-    shows that offset as an unsigned 64-bit hex number, either inside the %fs access or
-    loaded into a register just before it."""
+    is at %fs:(st_value - the TLS block's size rounded up to its alignment), either
+    inside the %fs access or loaded into a register just before it. GNU objdump prints
+    that offset as an unsigned 64-bit hex number (0xfffffffffffffd68), llvm-objdump as
+    a signed one (-0x298); CMake picks llvm-objdump when the compiler's directory has
+    it (CI), GNU's otherwise, so both forms are matched."""
     segments = run([a.readelf, "-lW", a.binary])
     tls = re.search(r"^\s*TLS\s+\S+\s+\S+\s+\S+\s+\S+\s+(0x[0-9a-f]+)\s+\S+\s+(0x[0-9a-f]+)", segments, re.M)
     check(tls is not None, "D11: the test binary has a TLS segment")
@@ -84,8 +86,9 @@ def check_mimalloc_tls_readers(a):
     for line in symbols.splitlines():
         fields = line.split()
         if len(fields) >= 8 and fields[3] == "TLS" and fields[7].startswith(("__mi_", "_mi_")):
-            offset = (int(fields[1], 16) - block) & 0xFFFFFFFFFFFFFFFF
-            offsets.add(f"0x{offset:x}")
+            offset = int(fields[1], 16) - block
+            offsets.add(f"0x{offset & 0xFFFFFFFFFFFFFFFF:x}")                     # GNU objdump
+            offsets.add(f"-0x{-offset:x}" if offset < 0 else f"0x{offset:x}")  # llvm-objdump
     check(bool(offsets), "D11: mimalloc's thread-locals found in the test binary")
     if not offsets:
         return
@@ -103,8 +106,9 @@ def check_mimalloc_tls_readers(a):
     # instructions by "%fs:(%reg)", or (unoptimized code) by an "add %reg,..." near a
     # read of the thread pointer ("%fs:0x0"). A constant that merely equals an offset
     # (pointer arithmetic, say) is not one.
-    direct = re.compile(r"%fs:(0x[0-9a-f]+)\b")
-    load = re.compile(r"\bmov[a-z]*\s+\$(0x[0-9a-f]+),%(\w+)")
+    direct = re.compile(r"%fs:(-?0x[0-9a-f]+)\b")
+    load = re.compile(r"\bmov[a-z]*\s+\$(-?0x[0-9a-f]+),\s*%(\w+)")
+    thread_pointer_read = re.compile(r"%fs:0(x0)?,")
     readers, outside = set(), set()
     function, pending, thread_pointer = None, {}, 0
     for line in run([a.objdump, "-d", "--no-show-raw-insn", a.binary]).splitlines():
@@ -115,7 +119,7 @@ def check_mimalloc_tls_readers(a):
         if function is None:
             continue
         hit = False
-        if "%fs:0x0," in line:
+        if thread_pointer_read.search(line):
             thread_pointer = 4
         found = direct.search(line)
         if found and found.group(1) in offsets:
@@ -129,7 +133,7 @@ def check_mimalloc_tls_readers(a):
         loaded = load.search(line)
         if loaded and loaded.group(1) in offsets:
             pending[loaded.group(2)] = 4
-        if thread_pointer and "%fs:0x0," not in line:
+        if thread_pointer and not thread_pointer_read.search(line):
             thread_pointer -= 1
         if hit:
             (readers if allowed(function) else outside).add(function)
