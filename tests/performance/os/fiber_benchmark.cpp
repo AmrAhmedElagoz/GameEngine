@@ -7,9 +7,10 @@
 //                 that the thread lacks, as ordinary floating-point math leaves it.
 //                 A backend that restores MXCSR on every switch loads a different
 //                 value each time, which is far slower
-//   ring of 64    the thread and 64 fibers in a circle: each switch goes to a stack
-//                 that was last used 64 switches ago, closer to what the job system
-//                 does
+//   ring of N     the thread and N fibers in a circle, N from 2 to 512: each switch
+//                 goes to a stack last used N switches ago, closer to what the job
+//                 system does. Where the cost jumps tells how many fibers a worker
+//                 can keep in rotation before its switches go cold (F6.3's pool)
 //
 // One switch is one direction. The number is the median of several runs, best and
 // worst next to it. The program pins itself to one logical CPU (--cpu N; by default the
@@ -46,7 +47,8 @@ namespace {
 constexpr u32 kRuns = 11;
 constexpr std::chrono::milliseconds kRunTime{50};
 constexpr u32 kSwitchesPerCheck = 10'000;  // between two looks at the clock
-constexpr u32 kRingSize = 64;
+constexpr u32 kMaxRing = 512;
+constexpr u32 kRingSizes[] = {2, 4, 8, 16, 32, 64, 128, 256, 512};
 constexpr u32 kInexact = 0x20;         // MXCSR's sticky "precision" exception flag
 constexpr u32 kExceptionFlags = 0x3F;  // all six sticky flags
 
@@ -179,8 +181,9 @@ struct RingSlot {
 };
 struct Ring {
     Fiber thread;
-    Fiber fibers[kRingSize];
-    RingSlot slots[kRingSize];
+    Fiber fibers[kMaxRing];
+    RingSlot slots[kMaxRing];
+    u32 size = 0;
 };
 
 [[noreturn]] void ring_entry(void* user_data, void*)
@@ -188,7 +191,7 @@ struct Ring {
     const auto& slot = *static_cast<RingSlot*>(user_data);
     Ring& ring = *slot.ring;
     Fiber& self = ring.fibers[slot.index];
-    Fiber& next = slot.index + 1 < kRingSize ? ring.fibers[slot.index + 1] : ring.thread;
+    Fiber& next = slot.index + 1 < ring.size ? ring.fibers[slot.index + 1] : ring.thread;
     for (;;) {
         switch_fiber(self, next);
     }
@@ -283,14 +286,15 @@ Result ping_pong(bool flags_differ)
     return result;
 }
 
-Result ring()
+Result ring(u32 size)
 {
-    static Ring state;  // 64 fibers: 4 KB of objects, kept off the stack
+    static Ring state;  // up to 512 fibers: 32 KB of objects, kept off the stack
+    state.size = size;
     if (!state.thread.adopt_thread().has_value()) {
         std::fputs("adopting the thread failed\n", stderr);
         std::exit(1);
     }
-    for (u32 i = 0; i < kRingSize; ++i) {
+    for (u32 i = 0; i < size; ++i) {
         state.slots[i] = {&state, i};
         if (!state.fibers[i].create({.entry = &ring_entry, .user_data = &state.slots[i], .name = "ring"}).has_value()) {
             std::fputs("creating the fibers failed\n", stderr);
@@ -298,10 +302,10 @@ Result ring()
         }
     }
     // Each ring fiber starts with the same flags as the thread side (none).
-    const Result result = measure([&] { switch_fiber(state.thread, state.fibers[0]); }, kRingSize + 1,
+    const Result result = measure([&] { switch_fiber(state.thread, state.fibers[0]); }, size + 1,
                                   _mm_getcsr() & ~kExceptionFlags);
-    for (Fiber& fiber : state.fibers) {
-        fiber.destroy();
+    for (u32 i = 0; i < size; ++i) {
+        state.fibers[i].destroy();
     }
     state.thread.destroy();
     return result;
@@ -329,6 +333,10 @@ int main(int argc, char** argv)
     std::printf("  fibers keep their own MXCSR: %s\n", fibers_keep_their_own_mxcsr() ? "yes" : "no");
     print("equal flags", ping_pong(false));
     print("flags differ", ping_pong(true));
-    print("ring of 64", ring());
+    for (const u32 size : kRingSizes) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "ring of %u", size);
+        print(name, ring(size));
+    }
     return 0;
 }
