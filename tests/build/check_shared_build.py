@@ -6,7 +6,7 @@ executable, its process is the executable plus every shared library it loads
 from the build tree (DT_NEEDED, searched through its RUNPATH, recursively):
   D1/D13  each third-party library is defined in at most one ELF file of the
           process: each is static inside its owning module (D1), and ge_base
-          re-exports {fmt} and Tracy
+          re-exports {fmt} and Tracy; Shipping has no Tracy at all (F1.5)
   R16     the executable and every engine module (libge_*.so) define the global
           operator new/delete with default visibility, so one definition wins
           for the whole process, libstdc++.so included
@@ -105,7 +105,9 @@ def main():
     ap.add_argument("--readelf", required=True)
     ap.add_argument("--nm", required=True)
     ap.add_argument("--executable", action="append", required=True)
+    ap.add_argument("--config", required=True)
     a = ap.parse_args()
+    shipping = a.config == "Shipping"
 
     for executable in a.executable:
         closure = process_closure(a.readelf, executable)
@@ -116,7 +118,9 @@ def main():
         for library, pattern in MARKERS.items():
             owners = [elf.name for elf in closure if any(pattern.match(s) for s in symbols[elf])]
             check(len(owners) <= 1, f"D1/D13: {exe.name}: one copy of {library} ({', '.join(owners) or 'none'})")
-            if library in REQUIRED:
+            if library == "Tracy" and shipping:
+                check(not owners, f"F1.5: {exe.name}: no Tracy in Shipping")
+            elif library in REQUIRED:
                 check(len(owners) == 1, f"D1/D13: {exe.name}: {library} found")
 
         engine_modules = [elf for elf in closure[1:] if elf.name.startswith("libge_")]

@@ -14,6 +14,8 @@ Run by the ctest "build.binary_policy" for every configuration:
           Debug/Development: native objects
   R14     the mimalloc library defines no malloc/free/operator new (it must
           never override the system allocator)
+  F1.5    Shipping: no Tracy symbol in the binary (2.1: "Tracy symbols in
+          Shipping: none"); the other configurations have them (positive control)
   R24     Shipping: no libdwarf (LGPL-2.1) code in a binary that links cpptrace;
           the other configurations have it (positive control)
   F5.14   the unwinder that os's crash capture uses (libgcc's, linked statically or
@@ -155,6 +157,22 @@ def main():
         forbidden = {"malloc", "free", "calloc", "realloc", "_Znwm", "_ZdlPv"} & defined
         check(bool(defined), "R14: mimalloc library symbols readable")
         check(not forbidden, f"R14: mimalloc defines no malloc/free/operator new {sorted(forbidden) or ''}")
+
+    # All symbols, local ones included (LTO may internalize them; .symtab keeps
+    # the names). Tracy's C API is ___tracy_*, its C++ code is in namespace tracy
+    # (mangled _ZN5tracy / _ZNK5tracy, or N5tracy inside a nested name). In the
+    # shared build Tracy lives in libge_base.so, which is checked instead.
+    tracy_target = binary if base.read_bytes()[:8] == b"!<arch>\n" else base
+    out = run([a.nm, str(tracy_target)])
+    names = [line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2]
+    tracy = sorted(n for n in names if n.startswith("___tracy_") or "5tracy" in n)
+    check(any(n.startswith("ge_cpu_check") for n in names),
+          f"F1.5: symbols of {tracy_target.name} readable (ge_cpu_check_passed found)")
+    if a.config == "Shipping":
+        check(not tracy, f"F1.5: Shipping has no Tracy symbols {tracy[:5] or ''}")
+    else:
+        check(any(n.startswith("___tracy_") for n in tracy),
+              f"F1.5: {a.config} links Tracy (positive control)")
 
     if a.cpptrace_binary:
         # All symbols, local ones included: with LTO, libdwarf's functions may be

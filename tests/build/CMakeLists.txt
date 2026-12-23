@@ -217,6 +217,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(GE_SHARED_LIBS)
         add_test(NAME build.shared_build
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_shared_build.py
+                --config $<CONFIG>
                 --readelf ${CMAKE_READELF}
                 --nm ${nm_tool}
                 --executable $<TARGET_FILE:ge_test_base>

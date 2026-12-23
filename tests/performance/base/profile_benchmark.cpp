@@ -1,0 +1,116 @@
+// F1.5: the profiling budget of the phase 1 plan (section 2.1).
+//
+//   zone       GE_PROFILE_SCOPE_N with the profiler running, in on-demand mode,
+//              no Tracy viewer connected: budget 20 ns (Profile)
+//   off        the same zone before profiler_start(): one load and one branch
+//   memory     GE_PROFILE_ALLOC + GE_PROFILE_FREE with memory events switched
+//              off and the profiler running: what every allocation pays (no
+//              budget of its own; part of the allocator's, F2.3)
+//
+// Tracy runs without system tracing (TRACY_NO_SYS_TRACE=1). Each number is
+// the loop with the marker minus the same loop without it, the median of
+// several runs, best and worst next to it. Use Profile: in Shipping the markers
+// are compiled out and every number is about 0.
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "ge/base/Profile.h"
+#include "ge/base/ThreadHooks.h"
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr int kRuns = 7;
+constexpr int kCalls = 20'000'000;
+
+// Keeps the compiler from merging or removing loop iterations; emits no instruction.
+GE_FORCEINLINE void barrier()
+{
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+}
+
+double ns_since(Clock::time_point start)
+{
+    return std::chrono::duration<double, std::nano>(Clock::now() - start).count() / kCalls;
+}
+
+double empty_loop()
+{
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        barrier();
+    }
+    return ns_since(start);
+}
+
+double zone_loop()
+{
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        GE_PROFILE_SCOPE_N("bench");
+        barrier();
+    }
+    return ns_since(start);
+}
+
+double memory_loop()
+{
+    int block = 0;
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        GE_PROFILE_ALLOC(&block, sizeof(block));
+        barrier();
+        GE_PROFILE_FREE(&block);
+    }
+    static_cast<void>(block);
+    return ns_since(start);
+}
+
+template <class Loop>
+void measure(const char* name, Loop loop, double budget)
+{
+    std::vector<double> runs;
+    for (int run = 0; run < kRuns; ++run) {
+        const double base = empty_loop();
+        runs.push_back(std::max(0.0, loop() - base));
+    }
+    std::sort(runs.begin(), runs.end());
+    const double median = runs[runs.size() / 2];
+    if (budget > 0) {
+        std::printf("%-7s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s\n", name, median, runs.front(),
+                    runs.back(), budget, median <= budget ? "ok" : "OVER");
+    } else {
+        std::printf("%-7s %8.2f ns  (best %.2f, worst %.2f)\n", name, median, runs.front(), runs.back());
+    }
+}
+
+}  // namespace
+
+int main()
+{
+    ge::on_thread_start("main");
+    measure("off", zone_loop, 0);
+    // No system tracing (kernel logger, perf sampling): it would load the machine
+    // while the numbers are taken, and under Wine it aborts.
+#if defined(_WIN32)
+    _putenv_s("TRACY_NO_SYS_TRACE", "1");
+#else
+    setenv("TRACY_NO_SYS_TRACE", "1", 1);
+#endif
+    if (!ge::profiler_start()) {
+        std::printf("the profiler did not start on this CPU (no invariant TSC): no zone budget measured\n");
+        ge::on_thread_exit();
+        return 1;
+    }
+    measure("zone", zone_loop, 20);
+    measure("memory", memory_loop, 0);
+    ge::profiler_stop();
+    ge::on_thread_exit();
+    return 0;
+}

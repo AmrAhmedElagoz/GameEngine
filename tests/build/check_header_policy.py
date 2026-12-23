@@ -5,7 +5,8 @@ Run by the ctest "build.header_policy". It stands in for scripts/check_source.py
 (F0.9, D19, D24), which replaces it:
   D19  base's public headers include only the core set: <cstddef>, <cstdint>,
        <cstring>, <type_traits>, <new>, <initializer_list>, <limits>, <atomic>,
-       <fmt/base.h>, and engine headers ("ge/...")
+       <fmt/base.h>, <tracy/TracyC.h> (R17: it includes only <stddef.h>,
+       <stdint.h> and two macro headers of Tracy's), and engine headers ("ge/...")
   base no OS macros in any base source (_WIN32, __linux__, ...), except the
        D10 CPU check, baseline/cpu_check.cpp (R18)
 Comments are ignored. Standard library only (D18).
@@ -18,7 +19,7 @@ import sys
 
 ALLOWED_SYSTEM = {
     "cstddef", "cstdint", "cstring", "type_traits", "new", "initializer_list",
-    "limits", "atomic", "fmt/base.h",
+    "limits", "atomic", "fmt/base.h", "tracy/TracyC.h",
 }
 # Opt-in heavy headers (D19) and what each may add; none yet.
 OPT_IN = {}

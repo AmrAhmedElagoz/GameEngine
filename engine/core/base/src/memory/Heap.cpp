@@ -10,6 +10,7 @@
 #include <cstdlib>
 
 #include "ge/base/FiberContext.h"
+#include "ge/base/Profile.h"
 
 #if GE_ALLOCATOR_MIMALLOC
 #    include <mimalloc.h>
@@ -57,18 +58,26 @@ void* heap_allocate(usize size, usize align, MemoryTag) noexcept
     if (ptr == nullptr) [[unlikely]] {
         allocation_failed("HeapAlloc", size, align);
     }
+    GE_PROFILE_ALLOC(ptr, size);  // F1.5: after the block exists
     return opaque_block(ptr);
 }
 
 void heap_deallocate(void* ptr, usize size, MemoryTag) noexcept
 {
+    GE_PROFILE_FREE(ptr);      // F1.5: before the address can be reused
     mi_free_sized(ptr, size);  // the size makes the free cheaper (D7)
 }
 
 bool heap_try_grow(void* ptr, usize, usize new_size, MemoryTag) noexcept
 {
     // Succeeds while the new size fits the block's size class.
-    return mi_expand(ptr, new_size) != nullptr;
+    if (mi_expand(ptr, new_size) == nullptr) {
+        return false;
+    }
+    // Tracy has no resize event: the block is reported freed and allocated again.
+    GE_PROFILE_FREE(ptr);
+    GE_PROFILE_ALLOC(ptr, new_size);
+    return true;
 }
 
 #else  // system allocator (sanitizer builds)
@@ -84,11 +93,13 @@ void* heap_allocate(usize size, usize align, MemoryTag) noexcept
     if (ptr == nullptr) [[unlikely]] {
         allocation_failed("HeapAlloc", size, align);
     }
+    GE_PROFILE_ALLOC(ptr, size);  // F1.5: after the block exists
     return opaque_block(ptr);
 }
 
 void heap_deallocate(void* ptr, usize, MemoryTag) noexcept
 {
+    GE_PROFILE_FREE(ptr);
 #    if defined(_MSC_VER)
     _aligned_free(ptr);
 #    else

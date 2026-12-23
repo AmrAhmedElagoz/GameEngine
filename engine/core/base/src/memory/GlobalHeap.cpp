@@ -4,6 +4,7 @@
 #include "ge/base/detail/GlobalHeap.h"
 
 #include "ge/base/Allocator.h"
+#include "ge/base/Profile.h"
 
 #if GE_REPLACE_NEW_DELETE
 
@@ -30,6 +31,7 @@ void* heap_new(std::size_t size) noexcept
     if (ptr == nullptr) [[unlikely]] {
         out_of_memory(size, __STDCPP_DEFAULT_NEW_ALIGNMENT__);
     }
+    GE_PROFILE_ALLOC(ptr, size);  // F1.5: after the block exists
     return ptr;
 }
 
@@ -39,11 +41,15 @@ void* heap_new_aligned(std::size_t size, std::size_t alignment) noexcept
     if (ptr == nullptr) [[unlikely]] {
         out_of_memory(size, alignment);
     }
+    GE_PROFILE_ALLOC(ptr, size);
     return ptr;
 }
 
 void heap_delete(void* ptr) noexcept
 {
+    if (ptr != nullptr) {
+        GE_PROFILE_FREE(ptr);  // F1.5: before the address can be reused
+    }
     mi_free(ptr);  // also frees mi_malloc_aligned blocks
 }
 
