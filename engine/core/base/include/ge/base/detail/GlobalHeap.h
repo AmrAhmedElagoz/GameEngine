@@ -16,6 +16,7 @@
 
 #include <cstddef>
 
+#include "ge/base/Compiler.h"
 #include "ge/base/api.h"
 
 namespace ge::detail {
@@ -23,11 +24,14 @@ namespace ge::detail {
 // Never return null: out of memory is fatal (D20). A size of 0 gives a unique
 // pointer, as operator new requires. heap_new's alignment is 16, the default
 // new alignment; heap_new_aligned takes a power of two.
-[[nodiscard]] GE_BASE_API void* heap_new(std::size_t size) noexcept;
-[[nodiscard]] GE_BASE_API void* heap_new_aligned(std::size_t size, std::size_t alignment) noexcept;
+//
+// Never inlined, so mimalloc's thread-local reads stay inside them and out of any
+// job that might move to another thread (see heap_allocate, ge/base/Allocator.h).
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_new(std::size_t size) noexcept;
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_new_aligned(std::size_t size, std::size_t alignment) noexcept;
 
 // Frees memory from either function; null is allowed.
-GE_BASE_API void heap_delete(void* ptr) noexcept;
+GE_NOINLINE GE_BASE_API void heap_delete(void* ptr) noexcept;
 
 // For tests: whether ptr came from the engine heap. Slow.
 [[nodiscard]] GE_BASE_API bool heap_owns(const void* ptr) noexcept;

@@ -47,8 +47,9 @@
 // |                             |                 | container that uses it is O(n) and invalidates |
 // |                             |                 | pointers                                       |
 // | FixedAlloc<Bytes, Align>    | inline buffer   | one block inline; exceeding it is fatal        |
-// | FrameAlloc                  | none            | this thread's frame arena (F2.4); free is a    |
-// |                             |                 | no-op, memory lives until the frame ends       |
+// | FrameAlloc                  | none            | the running thread's frame arena (F2.4);       |
+// |                             |                 | free is a no-op; blocks live kFramesInFlight   |
+// |                             |                 | frames                                         |
 // | AllocatorRef                | IAllocator*     | runtime choice: one virtual call per operation |
 
 #include <cstddef>
@@ -57,10 +58,12 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Bits.h"
 #include "ge/base/Compiler.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Types.h"
 #include "ge/base/Utility.h"
 #include "ge/base/api.h"
+#include "ge/base/detail/FrameArena.h"
 
 namespace ge {
 
@@ -79,19 +82,27 @@ concept Allocator = std::is_nothrow_move_constructible_v<A>
 namespace detail {
 
 // The engine heap behind HeapAlloc. Counts each block against tag (F2.2).
-[[nodiscard]] GE_BASE_API void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept;
-GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
-[[nodiscard]] GE_BASE_API bool heap_try_grow(void* ptr, usize old_size, usize new_size, MemoryTag tag) noexcept;
+//
+// Never inlined, in any configuration. mimalloc reads its thread-local heap on every
+// call; inlined into a job, that read could be computed once and reused after the job
+// moved to another thread (the F1.6 problem, where base's accessor cannot help), and
+// mi_free would take the old thread's id for the new one's. A call keeps both inside
+// these functions. It also gives Profile the same code as Shipping (D21): with
+// counting and the Tracy check inside, ThinLTO inlined them in Shipping only.
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept;
+GE_NOINLINE GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
+[[nodiscard]] GE_NOINLINE GE_BASE_API bool heap_try_grow(void* ptr, usize old_size, usize new_size,
+                                                         MemoryTag tag) noexcept;
 
 // Out of memory, or a fixed buffer exceeded: reports and stops, in every
 // configuration (D20), through fatal_error (Assert.h).
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void allocation_failed(const char* allocator, usize size,
                                                                     usize align) noexcept;
 
-// The frame arena of the calling thread (F2.4). Declared only: FrameAlloc
-// links once F2.4 lands.
-[[nodiscard]] GE_BASE_API void* frame_allocate(usize size, usize align) noexcept;
-[[nodiscard]] GE_BASE_API bool frame_try_grow(void* ptr, usize old_size, usize new_size) noexcept;
+// FrameAlloc's slow paths (F2.4): a new frame, a new chunk, a thread without an
+// arena (fatal), and every call in ASan builds (src/memory/FrameArena.cpp).
+[[nodiscard]] GE_BASE_API void* frame_allocate_slow(usize size, usize align) noexcept;
+[[nodiscard]] GE_BASE_API bool frame_try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept;
 
 }  // namespace detail
 
@@ -111,11 +122,11 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 // so neither heap_malloc nor heap_realloc returns null for it, and heap_realloc never
 // frees. heap_free(nullptr) does nothing. Out of memory is fatal (D20), as everywhere
 // in the engine; the one null result is heap_calloc with count * size overflowing.
-// Any thread, with or without an engine context.
-[[nodiscard]] GE_BASE_API void* heap_malloc(usize size, MemoryTag tag) noexcept;
-[[nodiscard]] GE_BASE_API void* heap_calloc(usize count, usize size, MemoryTag tag) noexcept;
-[[nodiscard]] GE_BASE_API void* heap_realloc(void* ptr, usize size, MemoryTag tag) noexcept;
-GE_BASE_API void heap_free(void* ptr, MemoryTag tag) noexcept;
+// Any thread, with or without an engine context. Never inlined, like heap_allocate.
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_malloc(usize size, MemoryTag tag) noexcept;
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_calloc(usize count, usize size, MemoryTag tag) noexcept;
+[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_realloc(void* ptr, usize size, MemoryTag tag) noexcept;
+GE_NOINLINE GE_BASE_API void heap_free(void* ptr, MemoryTag tag) noexcept;
 
 // --- HeapAlloc ------------------------------------------------------------------------
 
@@ -237,10 +248,87 @@ private:
 };
 
 // --- FrameAlloc ----------------------------------------------------------------------
-// The calling thread's frame arena (F2.4): N-buffered, reset when its frame
-// ends. Interface only until F2.4: the inline path must meet the 2 ns budget,
-// and how it reaches the thread's arena follows the F1.6 accessor rule. Debug
-// builds tag blocks with the frame index and assert on use after the frame.
+// Memory for one frame (F2.4): a bump allocation from the arena of the thread the code
+// runs on, freed all at once kFramesInFlight frames later. deallocate does nothing.
+//
+//   ge::Array<Contact, ge::FrameAlloc> contacts;  // gone after the frame; no free
+//   ...
+//   ge::advance_frame();                          // the main loop, once per frame
+//
+// Lifetime. A block allocated during frame F stays valid until advance_frame() starts
+// frame F + kFramesInFlight: with 2, the frame after it may still read it (the render
+// thread reads the game's frame while the game builds the next, phase 2). Each arena
+// has kFramesInFlight buffers and uses buffer F % kFramesInFlight during frame F; it
+// empties that buffer on its first frame allocation of the frame (lazily, on its own
+// thread, so advance_frame() touches no arena). In ASan builds the emptied memory is
+// poisoned, so a use after that is reported.
+//
+// Arenas. Every engine thread has one (on_thread_start()); a fiber allocates from the
+// arena of the thread it runs on (FiberContext::frame_arena, F6.8). A thread without
+// one (a thread the engine did not create) stops the program on a frame allocation.
+// try_grow_in_place grows only the arena's last block, in the current frame (D7's
+// address rule): after a job moved to another thread, its block is not that thread's
+// last, and the container allocates and copies.
+//
+// Memory comes in 64 KB heap chunks (tag core) that the arena keeps from frame to frame,
+// so a steady frame never reaches the heap; bigger requests get a chunk of their own,
+// freed when its buffer is emptied. F2.7 moves the chunks onto a page arena.
+
+inline constexpr u32 kFramesInFlight = 2;
+
+// Starts the next frame: what was allocated kFramesInFlight frames ago may be reused
+// from now on. Call it from one thread (the main loop), once nothing uses that frame's
+// blocks any more. Returns the new frame's index; the first frame is 0.
+GE_BASE_API u64 advance_frame() noexcept;
+[[nodiscard]] inline u64 current_frame() noexcept
+{
+    return detail::g_frame_index.load(std::memory_order_relaxed);
+}
+
+namespace detail {
+
+// The inline path: the context, its arena, the frame check and the bump. Anything
+// else, and every call in ASan builds (which unpoison each block), goes out of line.
+[[nodiscard]] GE_FORCEINLINE void* frame_allocate(usize size, usize align) noexcept
+{
+#if !GE_ASAN
+    FiberContext* context = current_fiber_context();
+    if (context != nullptr) [[likely]] {
+        FrameArenaHot* arena = context->frame_arena;
+        if (arena != nullptr && arena->frame == g_frame_index.load(std::memory_order_relaxed)) [[likely]] {
+            char* block = align_up(arena->cursor, align);
+            if (block <= arena->limit && size <= static_cast<usize>(arena->limit - block)) [[likely]] {
+                arena->cursor = block + size;
+                arena->last = block;
+                return block;
+            }
+        }
+    }
+#endif
+    return frame_allocate_slow(size, align);
+}
+
+[[nodiscard]] GE_FORCEINLINE bool frame_try_grow(void* ptr, usize old_size, usize new_size) noexcept
+{
+#if GE_ASAN
+    return frame_try_grow_slow(ptr, old_size, new_size);
+#else
+    static_cast<void>(old_size);
+    FiberContext* context = current_fiber_context();
+    FrameArenaHot* arena = context != nullptr ? context->frame_arena : nullptr;
+    if (arena == nullptr || ptr != arena->last || arena->frame != g_frame_index.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    char* block = static_cast<char*>(ptr);
+    if (new_size > static_cast<usize>(arena->limit - block)) {
+        return false;
+    }
+    arena->cursor = block + new_size;
+    return true;
+#endif
+}
+
+}  // namespace detail
 
 struct FrameAlloc {
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept

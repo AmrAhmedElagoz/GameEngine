@@ -7,6 +7,7 @@
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
 #include "log/LogInternal.h"
+#include "memory/FrameArena.h"
 
 // D10: the engine's floating-point mode (MXCSR and the x87 control word) for the
 // calling thread, the same as the main thread's. It lives with the CPU check
@@ -22,6 +23,10 @@ namespace {
 // it needs no thread-local wrapper call and nothing runs for it at thread exit.
 constinit thread_local FiberContext t_thread_context{};
 
+// The thread's frame arena (F2.4), the same kind of storage. It holds no memory until
+// the thread's first frame allocation.
+constinit thread_local detail::FrameArena t_frame_arena{};
+
 }  // namespace
 
 void on_thread_start(const char* name) noexcept
@@ -36,6 +41,8 @@ void on_thread_start(const char* name) noexcept
     // F2.2: a counter slot, before anything here allocates (the log ring below). With
     // every slot taken the thread counts into the shared bucket.
     static_cast<void>(attach_memory_counters(t_thread_context));
+    t_frame_arena = detail::FrameArena{};
+    t_thread_context.frame_arena = &t_frame_arena;  // F2.4: FrameAlloc on this thread
     set_current_fiber_context(&t_thread_context);
 
     detail::log_thread_start(name);  // F1.4: the thread's log ring and its name in log lines
@@ -48,8 +55,9 @@ void on_thread_exit() noexcept
               "on_thread_exit() on a thread without its own context: it never ran on_thread_start(), or it is "
               "still on a fiber's context (switch back to the thread's own fiber and context first)");
 
-    detail::log_thread_exit();                 // the writer empties and frees the ring
-    detach_memory_counters(t_thread_context);  // F2.2: the thread's counts into the totals
+    detail::log_thread_exit();                   // the writer empties and frees the ring
+    detail::release_frame_arena(t_frame_arena);  // F2.4: its chunks, counted in this thread's slot
+    detach_memory_counters(t_thread_context);    // F2.2: the thread's counts into the totals
     set_current_fiber_context(nullptr);
 }
 

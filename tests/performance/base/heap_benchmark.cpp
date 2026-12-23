@@ -1,4 +1,4 @@
-// F2.2: what memory-tag counting costs on the heap path.
+// F2.2: what memory-tag counting costs on the heap path; F2.4: the frame allocator.
 //
 //   raw       mi_malloc(64) + mi_free: the backend alone (static builds with
 //             mimalloc only; the shared build hides mimalloc inside ge_base)
@@ -6,6 +6,9 @@
 //             counting every engine thread pays (a load and a store per counter)
 //   bucket    the same on a thread without a context: atomic adds into the
 //             shared bucket
+//   frame     FrameAlloc allocate(64) on an engine thread, a new frame every 512
+//             blocks (32 KB, inside one chunk): the inline path, plus the slow path
+//             once per frame. Plan 2.1's budget: 2 ns
 //
 // F2.3's budget (general allocate + free of 64 B, at most 10 % slower than raw
 // mimalloc) is checked against "raw". Tracy memory events stay off. Each number
@@ -69,6 +72,20 @@ double heap_loop()
     return ns_since(start);
 }
 
+double frame_loop()
+{
+    constexpr int kPerFrame = 512;
+    ge::FrameAlloc frame;
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; i += kPerFrame) {
+        static_cast<void>(ge::advance_frame());
+        for (int j = 0; j < kPerFrame; ++j) {
+            g_sink = frame.allocate(kSize, 16);
+        }
+    }
+    return ns_since(start);
+}
+
 template <class Loop>
 double measure(const char* name, Loop loop, double raw)
 {
@@ -104,6 +121,7 @@ int main(int argc, char**)
     std::printf("raw     (not in this build)\n");
 #endif
     measure("slot", heap_loop, raw);
+    measure("frame", frame_loop, 0);
     ge::on_thread_exit();
 
     std::thread foreign([raw] { measure("bucket", heap_loop, raw); });  // null context

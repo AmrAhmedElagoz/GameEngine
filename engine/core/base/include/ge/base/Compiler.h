@@ -124,3 +124,17 @@
 #else
 #    define GE_USED
 #endif
+
+// GE_ASAN: 1 when AddressSanitizer instruments this build (the linux-clang-asan
+// preset). Allocators that hand out pieces of larger blocks poison what is not in use
+// (F2.4, F2.8), so ASan also catches use after a reset.
+#if defined(__SANITIZE_ADDRESS__)
+#    define GE_ASAN 1
+#elif defined(__has_feature)
+#    if __has_feature(address_sanitizer)
+#        define GE_ASAN 1
+#    endif
+#endif
+#if !defined(GE_ASAN)
+#    define GE_ASAN 0
+#endif

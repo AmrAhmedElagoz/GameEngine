@@ -22,6 +22,8 @@
 //   - the thread's log ring (F1.4; the name, cut to 15 bytes, appears in its log
 //     lines; at exit the writer empties and frees the ring);
 //   - the Tracy thread name (F1.5);
+//   - the thread's frame arena (F2.4), for FrameAlloc; its chunks are freed at exit, so
+//     no other thread may still read the thread's frame memory by then;
 //   - a memory-tag counter slot, added into the totals at exit (F2.2).
 // The OS part (the name debuggers show, the alternate signal stack, the stack
 // guarantee, priority, affinity) is os's.
