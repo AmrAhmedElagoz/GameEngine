@@ -95,6 +95,28 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 
 }  // namespace detail
 
+// --- The C-style heap ----------------------------------------------------------------
+//
+// malloc, calloc, realloc and free over the engine heap, for C libraries that free
+// without a size: SDL, through SDL_SetMemoryFunctions (F5.1). Engine code uses
+// HeapAlloc or the containers instead, which pass the size and need no lookup.
+//
+// Each block is counted against tag (F2.2) by its usable size, which the allocator
+// keeps (mi_usable_size; malloc_usable_size or _msize in sanitizer builds). So a block
+// needs no header, the free counts exactly what the allocation counted, and the tag's
+// bytes are a little above what was asked for. Give the same tag for a block's whole
+// life: a library's wrappers fix it (SDL: MemoryTag::platform).
+//
+// Blocks are aligned to alignof(std::max_align_t) (16). A size of 0 is taken as 1,
+// so neither heap_malloc nor heap_realloc returns null for it, and heap_realloc never
+// frees. heap_free(nullptr) does nothing. Out of memory is fatal (D20), as everywhere
+// in the engine; the one null result is heap_calloc with count * size overflowing.
+// Any thread, with or without an engine context.
+[[nodiscard]] GE_BASE_API void* heap_malloc(usize size, MemoryTag tag) noexcept;
+[[nodiscard]] GE_BASE_API void* heap_calloc(usize count, usize size, MemoryTag tag) noexcept;
+[[nodiscard]] GE_BASE_API void* heap_realloc(void* ptr, usize size, MemoryTag tag) noexcept;
+GE_BASE_API void heap_free(void* ptr, MemoryTag tag) noexcept;
+
 // --- HeapAlloc ------------------------------------------------------------------------
 
 template <MemoryTag Tag = MemoryTag::unknown>
