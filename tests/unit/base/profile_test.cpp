@@ -24,6 +24,22 @@ int g_evaluated = 0;
 // Tracy starts system tracing when the process may (admin on Windows, which CI
 // runners are; root on Linux): the machine-wide kernel logger, perf sampling. A
 // test must not, and under Wine it calls an ETW function Wine lacks and aborts.
+// Set by the SDE tests (tests/build): under the emulator, Tracy's start (its
+// threads, its memory reservations) made Pin fail on Windows CI. unit.base
+// starts it without SDE.
+[[maybe_unused]] bool profiler_start_skipped()
+{
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t length = 0;
+    const bool set = _dupenv_s(&value, &length, "GE_SKIP_PROFILER_START") == 0 && value != nullptr;
+    std::free(value);
+    return set;
+#else
+    return std::getenv("GE_SKIP_PROFILER_START") != nullptr;
+#endif
+}
+
 [[maybe_unused]] void disable_system_tracing()  // unused in Shipping
 {
 #if defined(_WIN32)
@@ -91,6 +107,10 @@ TEST_CASE("before profiler_start every marker is a no-op, and the memory switch 
 TEST_CASE("the profiler starts once, takes markers from several threads, and stops")
 {
     REQUIRE_FALSE(ge::profiler_running());
+    if (profiler_start_skipped()) {
+        MESSAGE("GE_SKIP_PROFILER_START is set (run under SDE): Tracy not started");
+        return;
+    }
     disable_system_tracing();
     if (!ge::profiler_start()) {
         // A CPU without an invariant TSC (some virtual machines, emulators):

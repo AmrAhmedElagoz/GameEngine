@@ -150,7 +150,10 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
     # emulator that can fail on its own. Seen on Windows CI: "Application memory
     # management request overlapping with existing Pin mapping" in one of the ten
     # children. The unit.* tests run the death tests without SDE.
-    set(sde_environment "GE_SKIP_DEATH_TESTS=1")
+    # Tracy is not started under SDE either (profile_test.cpp): on Windows CI Pin
+    # failed with the same message when Tracy started its threads and reserved
+    # its memory. unit.base starts it without SDE.
+    set(sde_environment "GE_SKIP_DEATH_TESTS=1" "GE_SKIP_PROFILER_START=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
     # engine) running inside the same process: an intermittent hang that a
