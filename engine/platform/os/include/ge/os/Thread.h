@@ -29,6 +29,7 @@
 //     afterwards; never keep an earlier answer.
 
 #include "ge/base/Assert.h"
+#include "ge/base/Bits.h"
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Result.h"
 #include "ge/base/Types.h"
@@ -63,6 +64,16 @@ struct CpuSet {
     [[nodiscard]] constexpr bool contains(u32 cpu) const noexcept
     {
         return cpu < kMaxCpus && (bits[cpu / 64] >> (cpu % 64) & 1) != 0;
+    }
+
+    // How many CPUs the set holds.
+    [[nodiscard]] constexpr u32 count() const noexcept
+    {
+        u32 total = 0;
+        for (const u64 word : bits) {
+            total += static_cast<u32>(popcount(word));
+        }
+        return total;
     }
 
     [[nodiscard]] constexpr bool is_empty() const noexcept

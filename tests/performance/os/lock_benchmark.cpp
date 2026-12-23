@@ -90,6 +90,7 @@ f64 run_once(u32 thread_count, const Case& what)
     std::atomic<u64> kept{0};  // results, so that the work is not optimized away
 
     std::vector<std::thread> threads;
+    threads.reserve(thread_count);
     for (u32 i = 0; i < thread_count; ++i) {
         threads.emplace_back([&] {
             ready.fetch_add(1);

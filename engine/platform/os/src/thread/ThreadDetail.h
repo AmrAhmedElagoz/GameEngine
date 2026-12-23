@@ -6,6 +6,8 @@
 
 #if defined(_WIN32)
 #    include <windows.h>
+#else
+#    include <sched.h>
 #endif
 
 namespace ge::os::detail {
@@ -39,5 +41,12 @@ struct ThreadStart {
 // The usable stack a thread gets for desc.stack_size: enlarged for sanitizers (D11),
 // rounded up to whole pages. The OS needs its own room on top (TLS, guard pages).
 usize usable_thread_stack(usize requested) noexcept;
+
+#if !defined(_WIN32)
+// The CPUs the process may run on, read once on first use (src/linux/Thread.cpp); null
+// if the kernel would not say. An empty ThreadDesc::affinity means these, and they are
+// cpu_topology()'s usable CPUs.
+const cpu_set_t* process_cpus() noexcept;
+#endif
 
 }  // namespace ge::os::detail

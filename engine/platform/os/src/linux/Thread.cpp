@@ -22,7 +22,40 @@
 #include "thread/ThreadDetail.h"
 
 namespace ge::os {
+
+namespace detail {
+
+// --- The CPUs "any CPU the process may use" means ----------------------------------
+// A new thread inherits the affinity of the thread that creates it, so an empty
+// ThreadDesc::affinity must be set explicitly, to the set the process started with
+// (taskset, cgroups). Read once, on first use: os::initialize() (F5.1) asks early,
+// before any thread narrows its own set. Also the "usable" CPUs of cpu_topology().
+
 namespace {
+
+pthread_once_t g_process_cpus_once = PTHREAD_ONCE_INIT;
+cpu_set_t g_process_cpus;
+bool g_process_cpus_known = false;
+
+void read_process_cpus() noexcept
+{
+    CPU_ZERO(&g_process_cpus);
+    g_process_cpus_known = sched_getaffinity(0, sizeof(g_process_cpus), &g_process_cpus) == 0;
+}
+
+}  // namespace
+
+const cpu_set_t* process_cpus() noexcept
+{
+    pthread_once(&g_process_cpus_once, &read_process_cpus);
+    return g_process_cpus_known ? &g_process_cpus : nullptr;
+}
+
+}  // namespace detail
+
+namespace {
+
+using detail::process_cpus;
 
 static_assert(std::is_same_v<pthread_t, u64>, "pthread_create writes the handle straight into Thread::m_native");
 static_assert(sizeof(cpu_set_t) == sizeof(CpuSet::bits), "CpuSet and cpu_set_t hold the same CPUs");
@@ -54,28 +87,6 @@ ErrorCode thread_error(int error) noexcept
     case EINVAL: return ErrorCode::invalid_argument;
     default: return ErrorCode::unknown;
     }
-}
-
-// --- The CPUs "any CPU the process may use" means ----------------------------------
-// A new thread inherits the affinity of the thread that creates it, so an empty
-// ThreadDesc::affinity must be set explicitly, to the set the process started with
-// (taskset, cgroups). Read once, on first use: os::initialize() (F5.1) asks early,
-// before any thread narrows its own set.
-
-pthread_once_t g_process_cpus_once = PTHREAD_ONCE_INIT;
-cpu_set_t g_process_cpus;
-bool g_process_cpus_known = false;
-
-void read_process_cpus() noexcept
-{
-    CPU_ZERO(&g_process_cpus);
-    g_process_cpus_known = sched_getaffinity(0, sizeof(g_process_cpus), &g_process_cpus) == 0;
-}
-
-const cpu_set_t* process_cpus() noexcept
-{
-    pthread_once(&g_process_cpus_once, &read_process_cpus);
-    return g_process_cpus_known ? &g_process_cpus : nullptr;
 }
 
 cpu_set_t to_cpu_set(const CpuSet& cpus) noexcept

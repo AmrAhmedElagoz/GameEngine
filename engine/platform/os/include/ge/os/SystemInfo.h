@@ -54,7 +54,8 @@ enum class CpuFeature : u8 {
     avx512bw,
     avx512vl,
     avx512vnni,
-    waitpkg,        // umwait and tpause: idle spinning without burning the core
+    waitpkg,        // umwait and tpause: idle spinning without burning the core (Intel)
+    mwaitx,         // monitorx and mwaitx: AMD's counterpart to waitpkg
     invariant_tsc,  // the TSC ticks at a constant rate in every power state
     count,
 };
@@ -85,11 +86,14 @@ struct CpuInfo {
 
 // --- Topology ------------------------------------------------------------------------
 
-// On a hybrid CPU, the fastest kind of core is `performance` and every other kind is
-// `efficiency`. On any other CPU every core is `performance`.
+// On a hybrid CPU, the fastest kind of core is `performance`. On a CPU with three
+// kinds (Meteor Lake), the slowest is `low_power`: it has no L3 and is too slow for a
+// frame job, so the job system's workers never run on it. Any other kind is
+// `efficiency`. On a CPU with one kind, every core is `performance`.
 enum class CoreKind : u8 {
     performance,
     efficiency,
+    low_power,
 };
 
 struct LogicalCpu {
@@ -122,6 +126,7 @@ struct CpuTopology {
     u32 core_count = 0;         // physical cores
     u32 performance_count = 0;  // physical cores of each kind
     u32 efficiency_count = 0;
+    u32 low_power_count = 0;
     u32 l2_count = 0;
     u32 l3_count = 0;
 
@@ -142,16 +147,20 @@ struct CpuTopology {
     CacheGroup l2[kMaxCpus] = {};    // the first l2_count
     CacheGroup l3[kMaxCpus] = {};    // the first l3_count
 
-    [[nodiscard]] bool is_hybrid() const noexcept { return efficiency_count != 0; }
+    [[nodiscard]] bool is_hybrid() const noexcept { return efficiency_count != 0 || low_power_count != 0; }
 
     // How many threads can run at the same time: usable_count, or cpu_quota if that is
-    // smaller. What a worker count starts from.
+    // smaller. Caps the worker count; low-power cores are counted here, so a job system
+    // that leaves them out sizes its workers from cpus_of_kind() and caps the total
+    // with this.
     [[nodiscard]] u32 parallelism() const noexcept
     {
         return cpu_quota != 0 && cpu_quota < usable_count ? cpu_quota : usable_count;
     }
 
-    // The usable logical CPUs of one kind, ready for ThreadDesc::affinity.
+    // The usable logical CPUs of one kind, ready for ThreadDesc::affinity. Kinds never
+    // mix: performance and efficiency never include low-power cores. count() on the
+    // result sizes a group of workers.
     [[nodiscard]] GE_OS_API CpuSet cpus_of_kind(CoreKind kind) const noexcept;
 
     // All usable logical CPUs.
