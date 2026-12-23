@@ -11,7 +11,7 @@
 //     priority available to programs), #pragma init_seg(compiler) on Windows;
 //   - stay linked: ge_base forces this object into every binary with
 //     --undefined / /INCLUDE of ge_cpu_check_passed.
-// On success it also turns FTZ/DAZ on for the main thread (D10).
+// On success it also sets the main thread's MXCSR, FTZ/DAZ on (D10).
 //
 // This is the one file in base allowed to use OS macros and OS calls (R18): it
 // runs before `os` exists. Only the failure path touches Windows APIs.
@@ -153,10 +153,13 @@ void report(const Message& message)
 
 volatile int g_passed = 0;
 
-// D10: flush-to-zero and denormals-are-zero for the calling thread.
+// D10: the calling thread's whole MXCSR, the same value as every engine thread's
+// (on_thread_start, src/thread/ThreadHooks.cpp): flush to zero and denormals are zero
+// on, every exception masked, round to nearest, no sticky flags. Fibers do not carry
+// MXCSR, so all engine threads must have exactly the same bits.
 void apply_float_mode()
 {
-    _mm_setcsr(_mm_getcsr() | 0x8040u);
+    _mm_setcsr(0x9FC0u);
 }
 
 void run_cpu_check()
@@ -217,8 +220,8 @@ void run_cpu_check()
         std::_Exit(kUnsupportedCpuExitCode);
     }
 
-    // D10: flush-to-zero and denormals-are-zero on the main thread. Engine threads
-    // and fibers set them when they start (thread start hook, D11).
+    // D10: the main thread's MXCSR. Engine threads set the same value when they
+    // start (thread start hook); fibers run with their thread's (D11).
     apply_float_mode();
     g_passed = 1;
 }
@@ -248,7 +251,7 @@ extern "C" GE_BASE_API int ge_cpu_check_passed()
     return g_passed;
 }
 
-// Turns FTZ/DAZ on for the calling thread. Needed again by executables of the
+// Sets the calling thread's MXCSR (FTZ/DAZ on). Needed again by executables of the
 // Windows shared build: there this check runs in ge_base.dll's initializers,
 // and the loader then restores the main thread's initial register state
 // (MXCSR included) before the executable starts, undoing apply_float_mode().
