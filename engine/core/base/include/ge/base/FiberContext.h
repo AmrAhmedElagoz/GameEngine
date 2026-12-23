@@ -3,8 +3,8 @@
 // Per-fiber context (F1.6; D11, R4, R15).
 //
 // Every fiber (and every engine thread that is not running one) has a small
-// context: the memory-tag scope (F2.2), the scratch-allocator slot and the log
-// context (F1.4). One thread-local pointer says which context the code running
+// context: the memory-tag scope and counter slot (F2.2), the scratch-allocator
+// slot and the log context (F1.4). One thread-local pointer says which context the code running
 // on this thread belongs to; the job scheduler sets it on every switch (F6.8).
 //
 // Rules (also in base's KT.md):
@@ -36,9 +36,13 @@
 
 namespace ge {
 
-// Memory tag ids. F2.2 defines the registry on top of this type; 0 is Unknown.
+// Memory tag ids: MemoryTag values (ge/base/MemoryTag.h) as integers; 0 is Unknown.
 using MemoryTagId = u16;
 inline constexpr MemoryTagId kMemoryTagUnknown = 0;
+
+namespace detail {
+struct MemoryCounters;  // a counter slot (F2.2, src/memory/MemoryCounters.h)
+}
 
 // Log context of the code running on a fiber (F1.4 extends it).
 struct LogContext {
@@ -46,13 +50,13 @@ struct LogContext {
 };
 
 struct FiberContext {
-    static constexpr u32 kMaxMemoryTagDepth = 31;
-
-    // The innermost tag scope's tag, so a tag lookup is one load (F2.2 keeps it
-    // in step with the stack below).
+    // The innermost tag scope's tag, so a tag lookup is one load. Each
+    // MemoryTagScope keeps the tag it replaced and puts it back (F2.2).
     MemoryTagId memory_tag = kMemoryTagUnknown;
-    u16 memory_tag_depth = 0;
-    MemoryTagId memory_tag_stack[kMaxMemoryTagDepth] = {};  // outer tags, restored as scopes end
+
+    // This context's memory counters (F2.2): set by attach_memory_counters(), null
+    // without a slot (allocations then count into the shared atomic bucket).
+    detail::MemoryCounters* memory_counters = nullptr;
 
     void* scratch_allocator = nullptr;  // F2: this fiber's scratch allocator, or none
     LogContext log;

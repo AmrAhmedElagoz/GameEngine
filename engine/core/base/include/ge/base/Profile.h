@@ -28,9 +28,11 @@
 // viewer's memory view; the engine heap and operator new/delete emit them. They
 // are off by default, switched on and off at run time with
 // set_profiler_memory_events(): with them off an allocation pays one load and one
-// branch, and benchmarks keep them off. Report a free before the memory is
-// released, and an allocation after it is made: in the other order another
-// thread could reuse the address in between. A free the viewer never saw
+// branch, and benchmarks keep them off. The _NAMED forms put a block in a named
+// pool: the engine heap uses one pool per memory tag (F2.2), operator new the
+// unnamed one. Report a free before the memory is released, and an allocation
+// after it is made: in the other order another thread could reuse the address in
+// between. A free the viewer never saw
 // allocated (memory events switched on mid-run) is ignored in on-demand mode.
 //
 // Fibers. The job scheduler wraps each fiber switch in GE_PROFILE_FIBER_LEAVE and
@@ -170,6 +172,21 @@ private:
             }                                         \
         } while (false)
 
+// The same in a named memory pool (one per memory tag, F2.2). name: a pointer that
+// stays valid while the profiler runs; a block is freed in the pool it was made in.
+#    define GE_PROFILE_ALLOC_NAMED(ptr, size, name)                    \
+        do {                                                           \
+            if (::ge::detail::profiler_memory_on()) {                  \
+                ___tracy_emit_memory_alloc_named((ptr), (size), name); \
+            }                                                          \
+        } while (false)
+#    define GE_PROFILE_FREE_NAMED(ptr, name)                  \
+        do {                                                  \
+            if (::ge::detail::profiler_memory_on()) {         \
+                ___tracy_emit_memory_free_named((ptr), name); \
+            }                                                 \
+        } while (false)
+
 #    define GE_PROFILE_FIBER_ENTER(name)       \
         do {                                   \
             if (::ge::detail::profiler_on()) { \
@@ -191,6 +208,8 @@ private:
 #    define GE_PROFILE_THREAD_NAME(name) static_cast<void>(0)
 #    define GE_PROFILE_ALLOC(ptr, size) static_cast<void>(0)
 #    define GE_PROFILE_FREE(ptr) static_cast<void>(0)
+#    define GE_PROFILE_ALLOC_NAMED(ptr, size, name) static_cast<void>(0)
+#    define GE_PROFILE_FREE_NAMED(ptr, name) static_cast<void>(0)
 #    define GE_PROFILE_FIBER_ENTER(name) static_cast<void>(0)
 #    define GE_PROFILE_FIBER_LEAVE static_cast<void>(0)
 

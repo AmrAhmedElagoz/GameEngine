@@ -78,7 +78,7 @@ concept Allocator = std::is_nothrow_move_constructible_v<A>
 
 namespace detail {
 
-// The engine heap behind HeapAlloc (F2.3 adds tag counting, F2.2).
+// The engine heap behind HeapAlloc. Counts each block against tag (F2.2).
 [[nodiscard]] GE_BASE_API void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept;
 GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 [[nodiscard]] GE_BASE_API bool heap_try_grow(void* ptr, usize old_size, usize new_size, MemoryTag tag) noexcept;
@@ -99,6 +99,8 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 
 template <MemoryTag Tag = MemoryTag::unknown>
 struct HeapAlloc {
+    static_assert(Tag < MemoryTag::count, "MemoryTag::count is not a tag");
+
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
     {
         return detail::heap_allocate(size, align, Tag);
