@@ -26,7 +26,7 @@ struct Seen {
     FiberContext* during = nullptr;
     FiberContext* after = reinterpret_cast<FiberContext*>(1);
     ge::MemoryTagId tag = 99;
-    ge::u16 depth = 99;
+    bool has_counters = false;
     void* scratch = reinterpret_cast<void*>(1);
     unsigned mxcsr = 0;
 };
@@ -47,7 +47,7 @@ TEST_CASE("on_thread_start gives a thread FTZ/DAZ and its own context; on_thread
 
         seen.during = ge::current_fiber_context();
         seen.tag = ge::current_memory_tag();
-        seen.depth = seen.during != nullptr ? seen.during->memory_tag_depth : 99;
+        seen.has_counters = seen.during != nullptr && seen.during->memory_counters != nullptr;
         seen.scratch = seen.during != nullptr ? seen.during->scratch_allocator : nullptr;
         seen.mxcsr = _mm_getcsr();
 
@@ -59,7 +59,7 @@ TEST_CASE("on_thread_start gives a thread FTZ/DAZ and its own context; on_thread
     CHECK(seen.before == nullptr);
     REQUIRE(seen.during != nullptr);
     CHECK(seen.tag == ge::kMemoryTagUnknown);
-    CHECK(seen.depth == 0);
+    CHECK(seen.has_counters);  // F2.2: a counter slot of its own
     CHECK(seen.scratch == nullptr);
     CHECK((seen.mxcsr & kFtzDaz) == kFtzDaz);
     CHECK((seen.mxcsr & 0x6000u) == kRoundTowardZero);

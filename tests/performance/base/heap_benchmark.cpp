@@ -1,0 +1,112 @@
+// F2.2: what memory-tag counting costs on the heap path.
+//
+//   raw       mi_malloc(64) + mi_free: the backend alone (static builds with
+//             mimalloc only; the shared build hides mimalloc inside ge_base)
+//   slot      HeapAlloc<jobs> allocate(64) + deallocate on an engine thread: the
+//             counting every engine thread pays (a load and a store per counter)
+//   bucket    the same on a thread without a context: atomic adds into the
+//             shared bucket
+//
+// F2.3's budget (general allocate + free of 64 B, at most 10 % slower than raw
+// mimalloc) is checked against "raw". Tracy memory events stay off. Each number
+// is the median of several runs, best and worst next to it. Use Profile or
+// Shipping. In Profile, ThinLTO does not inline heap_allocate into this loop
+// (Shipping does), so the two configurations differ by a call.
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+#include "ge/base/Allocator.h"
+#include "ge/base/MemoryTag.h"
+#include "ge/base/Profile.h"
+#include "ge/base/ThreadHooks.h"
+
+#if GE_BENCH_RAW_MIMALLOC
+#    include <mimalloc.h>
+#endif
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr int kRuns = 7;
+constexpr int kCalls = 20'000'000;
+constexpr ge::usize kSize = 64;
+
+// Every block's address is stored here, so no allocation can be removed.
+void* volatile g_sink = nullptr;
+
+double ns_since(Clock::time_point start)
+{
+    return std::chrono::duration<double, std::nano>(Clock::now() - start).count() / kCalls;
+}
+
+#if GE_BENCH_RAW_MIMALLOC
+double raw_loop()
+{
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        void* block = mi_malloc(kSize);
+        g_sink = block;
+        mi_free(block);
+    }
+    return ns_since(start);
+}
+#endif
+
+double heap_loop()
+{
+    ge::HeapAlloc<ge::MemoryTag::jobs> heap;
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        void* block = heap.allocate(kSize, 16);
+        g_sink = block;
+        heap.deallocate(block, kSize);
+    }
+    return ns_since(start);
+}
+
+template <class Loop>
+double measure(const char* name, Loop loop, double raw)
+{
+    std::vector<double> runs;
+    runs.reserve(kRuns);
+    for (int run = 0; run < kRuns; ++run) {
+        runs.push_back(loop());
+    }
+    std::sort(runs.begin(), runs.end());
+    const double median = runs[runs.size() / 2];
+    std::printf("%-7s %6.2f ns  (best %.2f, worst %.2f)", name, median, runs.front(), runs.back());
+    if (raw > 0) {
+        std::printf("  %+.1f %% against raw", (median / raw - 1.0) * 100.0);
+    }
+    std::printf("\n");
+    return median;
+}
+
+}  // namespace
+
+int main(int argc, char**)
+{
+    // A program that never switches memory events on lets ThinLTO prove they stay
+    // off and drop the check from the heap; a real program keeps it. A value the
+    // compiler cannot know keeps it here too (always false; nothing in Shipping).
+    ge::set_profiler_memory_events(argc > 1000);
+
+    double raw = 0;
+    ge::on_thread_start("main");
+#if GE_BENCH_RAW_MIMALLOC
+    raw = measure("raw", raw_loop, 0);
+#else
+    std::printf("raw     (not in this build)\n");
+#endif
+    measure("slot", heap_loop, raw);
+    ge::on_thread_exit();
+
+    std::thread foreign([raw] { measure("bucket", heap_loop, raw); });  // null context
+    foreign.join();
+    return 0;
+}

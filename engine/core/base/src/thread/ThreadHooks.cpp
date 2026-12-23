@@ -6,6 +6,7 @@
 
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
+#include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
 #include "log/LogInternal.h"
 
@@ -31,6 +32,9 @@ void on_thread_start(const char* name) noexcept
     _mm_setcsr(_mm_getcsr() | kFtzDaz);
 
     t_thread_context = FiberContext{};
+    // F2.2: a counter slot, before anything here allocates (the log ring below). With
+    // every slot taken the thread counts into the shared bucket.
+    static_cast<void>(attach_memory_counters(t_thread_context));
     set_current_fiber_context(&t_thread_context);
 
     detail::log_thread_start(name);  // F1.4: the thread's log ring and its name in log lines
@@ -43,7 +47,8 @@ void on_thread_exit() noexcept
               "on_thread_exit() on a thread without its own context: it never ran on_thread_start(), or it is "
               "still on a fiber's context (switch back to the thread's own fiber and context first)");
 
-    detail::log_thread_exit();  // the writer empties and frees the ring
+    detail::log_thread_exit();                 // the writer empties and frees the ring
+    detach_memory_counters(t_thread_context);  // F2.2: the thread's counts into the totals
     set_current_fiber_context(nullptr);
 }
 

@@ -21,3 +21,14 @@ add_executable(ge_bench_base_array base/array_benchmark.cpp)
 target_link_libraries(ge_bench_base_array PRIVATE ge::base ge::build_settings)
 set_target_properties(ge_bench_base_array PROPERTIES FOLDER "tests/performance")
 _ge_link_runtime(ge_bench_base_array)
+
+# F2.2: the heap path with tag counting, against raw mimalloc where the build links
+# mimalloc statically (the same copy ge_base uses).
+add_executable(ge_bench_base_heap base/heap_benchmark.cpp)
+target_link_libraries(ge_bench_base_heap PRIVATE ge::base ge::build_settings)
+if(GE_ALLOCATOR STREQUAL "mimalloc" AND NOT GE_SHARED_LIBS)
+    target_link_libraries(ge_bench_base_heap PRIVATE ge3p::mimalloc)
+    target_compile_definitions(ge_bench_base_heap PRIVATE GE_BENCH_RAW_MIMALLOC=1)
+endif()
+set_target_properties(ge_bench_base_heap PROPERTIES FOLDER "tests/performance")
+_ge_link_runtime(ge_bench_base_heap)
