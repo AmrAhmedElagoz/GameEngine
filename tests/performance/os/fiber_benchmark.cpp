@@ -15,8 +15,9 @@
 // One switch is one direction. The number is the median of several runs, best and
 // worst next to it. The program pins itself to one logical CPU (--cpu N; by default the
 // first it may use) and prints which kind of core that is, because a hybrid CPU's
-// efficiency cores are much slower. Only compare numbers from one machine and one kind
-// of core. Use the Profile or Shipping configuration.
+// efficiency cores are much slower. It also prints the CPU's name: CI's runners are not
+// one machine, and their caches and TLBs move the ring's steps. Only compare numbers
+// from one machine and one kind of core. Use the Profile or Shipping configuration.
 
 #include <algorithm>
 #include <chrono>
@@ -25,6 +26,12 @@
 #include <cstring>
 
 #include <xmmintrin.h>
+
+#if defined(_MSC_VER)  // MSVC and clang-cl
+#    include <intrin.h>
+#else
+#    include <cpuid.h>
+#endif
 
 #include "ge/base/Types.h"
 #include "ge/os/Fiber.h"
@@ -39,6 +46,7 @@
 using ge::f64;
 using ge::u32;
 using ge::u64;
+using ge::usize;
 using ge::os::Fiber;
 using ge::os::switch_fiber;
 
@@ -53,6 +61,38 @@ constexpr u32 kInexact = 0x20;         // MXCSR's sticky "precision" exception f
 constexpr u32 kExceptionFlags = 0x3F;  // all six sticky flags
 
 // --- Which CPU, and which kind of core -------------------------------------------------
+
+// The CPU's own name, from CPUID leaves 0x80000002-0x80000004, leading spaces removed.
+// ge::os::cpu_info() replaces this once F5.13 is implemented.
+void cpu_name(char (&name)[49])
+{
+    u32 registers[12] = {};
+#if defined(_MSC_VER)
+    int highest[4] = {};
+    __cpuid(highest, static_cast<int>(0x80000000));
+    const bool has_name = static_cast<u32>(highest[0]) >= 0x80000004;
+    for (u32 i = 0; has_name && i < 3; ++i) {
+        __cpuid(reinterpret_cast<int*>(registers + usize{4} * i), static_cast<int>(0x80000002 + i));
+    }
+#else
+    const bool has_name = __get_cpuid_max(0x80000000, nullptr) >= 0x80000004;
+    for (u32 i = 0; has_name && i < 3; ++i) {
+        u32* const leaf = registers + usize{4} * i;
+        __get_cpuid(0x80000002 + i, &leaf[0], &leaf[1], &leaf[2], &leaf[3]);
+    }
+#endif
+    if (!has_name) {
+        std::snprintf(name, sizeof(name), "unknown CPU");
+        return;
+    }
+    char raw[49] = {};
+    std::memcpy(raw, registers, 48);
+    const char* start = raw;
+    while (*start == ' ') {
+        ++start;
+    }
+    std::snprintf(name, sizeof(name), "%s", start);
+}
 
 #if defined(_WIN32)
 
@@ -328,8 +368,10 @@ int main(int argc, char** argv)
     pin.add(cpu);
     const bool pinned = ge::os::this_thread::set_affinity(pin).has_value();
 
-    std::printf("Fiber switch, backend %s, %s CPU %u (%s)\n", ge::os::fiber_backend_name(),
-                pinned ? "pinned to" : "NOT pinned, asked for", cpu, core_kind(cpu));
+    char brand[49];
+    cpu_name(brand);
+    std::printf("Fiber switch, backend %s, %s\n", ge::os::fiber_backend_name(), brand);
+    std::printf("  %s CPU %u (%s)\n", pinned ? "pinned to" : "NOT pinned, asked for", cpu, core_kind(cpu));
     std::printf("  fibers keep their own MXCSR: %s\n", fibers_keep_their_own_mxcsr() ? "yes" : "no");
     print("equal flags", ping_pong(false));
     print("flags differ", ping_pong(true));
