@@ -69,7 +69,7 @@ struct FiberDesc {
     // Usable stack bytes, rounded up to whole pages; the guard below is extra.
     // Write the size a normal build needs: create() enlarges it in sanitizer
     // builds (D11: 4x under ASan, 2x under TSan), and nothing else should.
-    usize stack_size = 64 * 1024;
+    usize stack_size = 64 * usize{1024};
 
     // Shown in TSan reports. Must stay valid as long as the fiber.
     const char* name = "fiber";

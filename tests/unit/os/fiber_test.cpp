@@ -54,7 +54,8 @@ struct Script {
     void* data = nullptr;
     int step = 0;
 
-    explicit Script(void (*run)(Script&), void* user = nullptr, usize stack_size = 64 * 1024) : body(run), data(user)
+    explicit Script(void (*run)(Script&), void* user = nullptr, usize stack_size = 64 * usize{1024})
+        : body(run), data(user)
     {
         CHECK(caller.adopt_thread().has_value());
         CHECK(
@@ -152,7 +153,7 @@ TEST_CASE("fiber: integer and floating-point locals survive switches")
     LocalsInput outer;
     LocalsInput inner;
     for (int k = 0; k < 8; ++k) {
-        inner.i[k] = static_cast<std::uint64_t>(100 + k);
+        inner.i[k] = 100 + static_cast<std::uint64_t>(k);
         inner.f[k] = 1000.25 + k;
     }
     Script script(
@@ -301,7 +302,7 @@ TEST_CASE("fiber: fibers and adopted threads can be created again after destroy(
     // More rounds than stacks fit in memory if destroy() leaked them (64 GB).
     int runs = 0;
     for (int i = 0; i < 1000; ++i) {
-        Script script([](Script& s) { ++*static_cast<int*>(s.data); }, &runs, 1024 * 1024);
+        Script script([](Script& s) { ++*static_cast<int*>(s.data); }, &runs, 1024 * usize{1024});
         script.resume();
     }
     CHECK(runs == 1000);
@@ -365,6 +366,7 @@ TEST_CASE("fiber: many fibers move between threads without losing state")
 
     std::atomic<int> unfinished{kJobs};
     std::vector<std::thread> workers;
+    workers.reserve(kWorkers);
     for (int w = 0; w < kWorkers; ++w) {
         workers.emplace_back([&] {
             Fiber self;
@@ -513,7 +515,7 @@ const Fiber* g_overflowing = nullptr;
 #    if defined(_WIN32)
 
 // How much stack an overflow handler may count on, and the guarantee that provides it.
-constexpr usize kHandlerStack = 16 * 1024;
+constexpr usize kHandlerStack = 16 * usize{1024};
 constexpr ULONG kGuarantee = 32 * 1024;
 
 bool g_use_handler_stack = false;
@@ -558,7 +560,7 @@ void report_overflow(int, siginfo_t* info, void*)
 {
     const auto address = reinterpret_cast<std::uintptr_t>(info->si_addr);
     const auto low = reinterpret_cast<std::uintptr_t>(g_overflowing->stack_bounds().low);
-    if (address < low && low - address <= 64 * 1024) {
+    if (address < low && low - address <= 64 * std::uintptr_t{1024}) {
         static const char text[] = "handler: fiber stack overflow\n";
         (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
         _exit(ge::kAssertExitCode);
@@ -618,7 +620,7 @@ void overflow_a_win32_fiber()
     install_overflow_handler();
     ConvertThreadToFiber(nullptr);
     void* fiber = CreateFiber(
-        64 * 1024,
+        64 * SIZE_T{1024},
         [](void*) {
             // A Win32 fiber starts without a guarantee; ours start with one.
             ULONG guarantee = kGuarantee;

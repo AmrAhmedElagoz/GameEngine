@@ -383,6 +383,6 @@ set_tests_properties(build.fiber_context_inline_only PROPERTIES LABELS "build")
 # --- Interfaces under review ---------------------------------------------------------
 # Usage examples of headers that have no implementation yet: compiled, not linked, so
 # every compiler checks the header. Each moves to tests/unit/ once it can run.
-add_library(ge_api_draft OBJECT api_draft/threads_example.cpp)
+add_library(ge_api_draft OBJECT api_draft/system_info_example.cpp)
 target_link_libraries(ge_api_draft PRIVATE ge::os ge3p::doctest ge::build_settings)
 set_target_properties(ge_api_draft PROPERTIES FOLDER "tests/build")

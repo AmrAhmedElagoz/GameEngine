@@ -38,6 +38,7 @@ WakeCounts count_woken(Wake wake)
     std::atomic<u32> awake{0};
 
     std::vector<std::thread> threads;
+    threads.reserve(kSleepers);
     for (u32 i = 0; i < kSleepers; ++i) {
         threads.emplace_back([&] {
             started.fetch_add(1);

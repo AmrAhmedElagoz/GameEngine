@@ -16,8 +16,8 @@
 #    include <windows.h>
 #else
 #    include <pthread.h>
-#    include <setjmp.h>
-#    include <signal.h>
+#    include <setjmp.h>  // NOLINT(modernize-deprecated-headers): POSIX sigsetjmp, not in <csetjmp>
+#    include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX sigaction, not in <csignal>
 #    include <ucontext.h>
 #endif
 
@@ -260,7 +260,7 @@ TEST_CASE("format_stack_trace: whole lines, always null-terminated")
     u64 frames[kMaxStackFrames];
     const u32 count = stack_trace_marker(frames, kMaxStackFrames);
 
-    std::vector<char> big(64 * 1024);
+    std::vector<char> big(64 * usize{1024});
     const usize length = ge::os::format_stack_trace(frames, count, big.data(), big.size());
     CHECK(length == std::strlen(big.data()));
     CHECK(length > 0);
@@ -358,7 +358,7 @@ void on_segv(int, siginfo_t*, void* context)
 template <class Body>
 bool with_segv_handler(Body body)
 {
-    static constexpr usize kSignalStack = 64 * 1024;
+    static constexpr usize kSignalStack = 64 * usize{1024};
     std::vector<char> signal_stack(kSignalStack);
     stack_t stack{};
     stack.ss_sp = signal_stack.data();
@@ -416,7 +416,7 @@ TEST_CASE("capture_crash_stack_trace walks an overflowed stack from the signal s
     g_fault_address = 0;
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, 256 * 1024);
+    pthread_attr_setstacksize(&attributes, 256 * usize{1024});
     pthread_t thread;
     REQUIRE(pthread_create(&thread, &attributes, &Run::thread, nullptr) == 0);
     void* failed = nullptr;
@@ -495,7 +495,7 @@ TEST_CASE("capture_crash_stack_trace walks an overflowed stack in the exception 
     }
     g_limit = 0;
     g_fault_address = 0;
-    const HANDLE thread = CreateThread(nullptr, 256 * 1024, &overflow_thread, nullptr,
+    const HANDLE thread = CreateThread(nullptr, 256 * SIZE_T{1024}, &overflow_thread, nullptr,
                                        STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     REQUIRE(thread != nullptr);
     WaitForSingleObject(thread, INFINITE);

@@ -153,7 +153,7 @@ Result<void*> allocate_large_pages(usize size) noexcept
     if (range == MAP_FAILED) {
         return unexpected(ErrorCode::out_of_memory, errno);
     }
-    const usize start = reinterpret_cast<usize>(range);
+    const auto start = reinterpret_cast<usize>(range);
     const usize aligned = (start + large - 1) & ~(large - 1);
     if (aligned > start) {
         munmap(range, aligned - start);

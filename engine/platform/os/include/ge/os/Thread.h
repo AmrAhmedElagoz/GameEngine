@@ -76,6 +76,10 @@ struct CpuSet {
     }
 };
 
+namespace detail {
+struct ThreadStart;  // os's code that runs on the new thread
+}
+
 struct ThreadDesc {
     ThreadEntry entry = nullptr;  // required
     void* user_data = nullptr;
@@ -87,7 +91,7 @@ struct ThreadDesc {
     // Usable stack bytes, rounded up to whole pages. Reserved, not committed: pages
     // cost memory only once they are used. Write the size a normal build needs;
     // create() enlarges it in sanitizer builds, as Fiber::create() does.
-    usize stack_size = 1024 * 1024;
+    usize stack_size = 1024 * usize{1024};
 
     // Priority and affinity are requests: if the OS refuses one, the thread starts
     // without it.
@@ -125,6 +129,8 @@ public:
     [[nodiscard]] bool is_empty() const noexcept { return m_native == 0; }
 
 private:
+    friend struct detail::ThreadStart;
+
     u64 m_native = 0;  // pthread_t or HANDLE
     ThreadEntry m_entry = nullptr;
     void* m_user_data = nullptr;
