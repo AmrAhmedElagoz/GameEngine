@@ -14,10 +14,12 @@
 //       ge::on_thread_exit();
 //   }
 //
-// What base does in them so far: FTZ/DAZ on for the thread (D10), and the thread's
-// own default FiberContext made the current context (F1.6). Later, without changing
-// these calls: the log ring (F1.4), the Tracy thread name (F1.5), and the memory-tag
-// counters, added into the totals at exit (F2.2). The OS part (the name debuggers
+// What base does in them so far: FTZ/DAZ on for the thread (D10), the thread's own
+// default FiberContext made the current context (F1.6), and the thread's log ring
+// (F1.4; the name, cut to 15 bytes, appears in its log lines; at exit the writer
+// empties and frees the ring). Later, without changing these calls: the Tracy
+// thread name (F1.5), and the memory-tag counters, added into the totals at exit
+// (F2.2). The OS part (the name debuggers
 // show, the alternate signal stack, the stack guarantee, priority, affinity) is os's.
 //
 // Rules

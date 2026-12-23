@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "assert/AssertInternal.h"
+#include "ge/base/Log.h"
+#include "log/LogInternal.h"
+
 namespace ge {
 namespace {
 
@@ -50,14 +54,15 @@ struct Text {
     }
 };
 
-void write_text(const Text& text) noexcept
+// Default: through the log, after what was logged before it (stderr until os
+// adds sinks).
+void write_text(LogLevel level, const Text& text) noexcept
 {
     if (g_hooks.write != nullptr) {
         g_hooks.write(text.data, text.size);
         return;
     }
-    std::fwrite(text.data, 1, text.size, stderr);
-    std::fflush(stderr);
+    detail::log_write_report(level, text.data, text.size);
 }
 
 // "GE_ASSERT failed: index < size\n  at file:42\n  index 5 out of range 3\n"
@@ -81,11 +86,10 @@ Text format_report(const char* macro, const char* outcome, const char* expressio
     return text;
 }
 
-// Writes the report, then stops: kAssertExitCode in death-test mode, otherwise
-// after the debugger hook, abort() (the crash handler runs).
-[[noreturn]] void stop(const Text& report) noexcept
+// Stops: kAssertExitCode in death-test mode, otherwise after the debugger hook,
+// abort() (the crash handler runs).
+[[noreturn]] void finish() noexcept
 {
-    write_text(report);
     if (g_hooks.print_stack != nullptr) {
         g_hooks.print_stack();
     }
@@ -98,6 +102,13 @@ Text format_report(const char* macro, const char* outcome, const char* expressio
         g_hooks.break_if_debugger_attached();
     }
     std::abort();
+}
+
+// Writes the report, then stops.
+[[noreturn]] void stop(const Text& report) noexcept
+{
+    write_text(LogLevel::fatal, report);
+    finish();
 }
 
 // One report at a time, and none from inside the failure path.
@@ -140,7 +151,8 @@ bool report_ensure(detail::EnsureSite& site, const char* message) noexcept
     if (reported.exchange(1, std::memory_order_relaxed) != 0) {
         return false;
     }
-    write_text(format_report("GE_ENSURE", " failed: ", report.expression, report.file, report.line, message));
+    write_text(LogLevel::error,
+               format_report("GE_ENSURE", " failed: ", report.expression, report.file, report.line, message));
     if (g_hooks.print_stack != nullptr) {
         g_hooks.print_stack();
     }
@@ -188,6 +200,12 @@ void fatal_error(const char* text) noexcept
     report.append(text);
     report.append("\n");
     stop(report);
+}
+
+void stop_after_fatal_log() noexcept
+{
+    enter_failure();
+    finish();
 }
 
 bool ensure_failed(EnsureSite& site) noexcept

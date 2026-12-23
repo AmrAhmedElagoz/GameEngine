@@ -54,8 +54,8 @@ extern "C" GE_USED GE_NOINLINE MemoryTagId ge_test_tag_lookup() noexcept
 
 TEST_CASE("a thread starts without a context: tag Unknown")
 {
-    FiberContext* inline_seen = reinterpret_cast<FiberContext*>(1);
-    FiberContext* out_of_line_seen = reinterpret_cast<FiberContext*>(1);
+    auto* inline_seen = reinterpret_cast<FiberContext*>(1);
+    auto* out_of_line_seen = reinterpret_cast<FiberContext*>(1);
     MemoryTagId tag = 99;
     std::thread thread([&] {
         inline_seen = ge::current_fiber_context();

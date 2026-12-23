@@ -163,6 +163,16 @@ ge_dep_set(TRACY_MANUAL_LIFETIME ON)        # R17: started at its point in the s
 ge_dep_set(TRACY_NO_CRASH_HANDLER ON)       # the engine's crash handler owns signals (D23)
 add_subdirectory("${tracy_dir}" tracy EXCLUDE_FROM_ALL SYSTEM)
 target_compile_definitions(TracyClient PUBLIC $<$<NOT:$<CONFIG:Shipping>>:TRACY_ENABLE>)
+# GCC: Tracy is built without LTO. With it, GCC 12 warns falsely at the link,
+# once SetThreadName is linked (F1.5 names engine threads), that Tracy's
+# thread-name list head is written out of bounds; it ignores a -Wno flag on
+# Tracy's sources there, and inlined into engine code the warning is on anyway.
+# Markers call Tracy's C API, so this costs at most a call per marker (2.1's zone
+# budget is measured with it). Clang keeps ThinLTO for Tracy.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_target_properties(TracyClient PROPERTIES
+        INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF)
+endif()
 if(GE_SHARED_LIBS)
     target_compile_definitions(TracyClient PRIVATE TRACY_EXPORTS)   # exported by ge_base
 endif()
