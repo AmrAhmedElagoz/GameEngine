@@ -34,6 +34,9 @@ void log_system(char* line, usize capacity)
     std::snprintf(line, capacity, "CPU: %s, %u cores (%u performance, %u efficiency), %u of %u logical CPUs usable",
                   cpu.brand, topology.core_count, topology.performance_count, topology.efficiency_count,
                   topology.usable_count, topology.logical_count);
+    if (topology.cpu_quota != 0) {
+        std::snprintf(line, capacity, "CPU quota: %u CPUs' worth of time", topology.cpu_quota);
+    }
     std::snprintf(line, capacity, "Memory: %llu MB, %llu MB available",
                   static_cast<unsigned long long>(memory.total >> 20),
                   static_cast<unsigned long long>(memory.available >> 20));
@@ -61,7 +64,10 @@ WorkerPlan plan_workers()
 {
     const CpuTopology& topology = ge::os::cpu_topology();
     WorkerPlan plan;
-    plan.count = topology.usable_count > 1 ? topology.usable_count - 1 : 1;  // the main thread takes part
+    // parallelism(), not usable_count: in a container with a CPU quota (a dedicated
+    // server, phase 5), more workers than the quota only take turns.
+    const u32 parallel = topology.parallelism();
+    plan.count = parallel > 1 ? parallel - 1 : 1;  // the main thread takes part
     if (topology.is_hybrid()) {
         plan.frame_cpus = topology.cpus_of_kind(CoreKind::performance);
         plan.background_cpus = topology.cpus_of_kind(CoreKind::efficiency);
