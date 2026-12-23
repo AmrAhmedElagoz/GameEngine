@@ -389,9 +389,14 @@ TEST_CASE("os_info: name and version")
 #if defined(_WIN32)
     CHECK((os.wine_version[0] != '\0') == is_wine());
     if (!is_wine()) {
-        CHECK(os.major == 10);  // Windows 10 and 11
-        CHECK(std::strncmp(os.name, "Windows 1", 9) == 0);
-        CHECK((os.name[9] == '1') == (os.build >= 22000));
+        CHECK(os.major == 10);  // Windows 10 and 11, and Windows Server 2016 to 2025
+        CHECK(std::strncmp(os.name, "Windows", 7) == 0);
+        // Client editions: the registry says "Windows 10" on Windows 11 too, and os_info()
+        // puts the right number in from the build. Server editions ("Windows Server 2022
+        // Datacenter", CI's runners) keep their own name.
+        if (std::strncmp(os.name, "Windows 1", 9) == 0) {
+            CHECK((os.name[9] == '1') == (os.build >= 22000));
+        }
     }
 #else
     CHECK(os.wine_version[0] == '\0');
