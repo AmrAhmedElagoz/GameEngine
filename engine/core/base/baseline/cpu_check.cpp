@@ -11,7 +11,8 @@
 //     priority available to programs), #pragma init_seg(compiler) on Windows;
 //   - stay linked: ge_base forces this object into every binary with
 //     --undefined / /INCLUDE of ge_cpu_check_passed.
-// On success it also sets the main thread's MXCSR, FTZ/DAZ on (D10).
+// On success it also sets the main thread's floating-point mode: MXCSR, FTZ/DAZ on,
+// and the x87 control word (D10). Engine threads take the same from here.
 //
 // This is the one file in base allowed to use OS macros and OS calls (R18): it
 // runs before `os` exists. Only the failure path touches Windows APIs.
@@ -94,14 +95,14 @@ void cpuid(std::uint32_t leaf, std::uint32_t subleaf, std::uint32_t out[4])
 #if defined(GE_CPU_BASELINE_V3)
 std::uint64_t read_xcr0()
 {
-#if defined(_MSC_VER) && !defined(__clang__)
+#    if defined(_MSC_VER) && !defined(__clang__)
     return _xgetbv(0);
-#else
+#    else
     std::uint32_t lo = 0;
     std::uint32_t hi = 0;
     __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
     return (static_cast<std::uint64_t>(hi) << 32) | lo;
-#endif
+#    endif
 }
 #endif  // GE_CPU_BASELINE_V3
 
@@ -153,13 +154,31 @@ void report(const Message& message)
 
 volatile int g_passed = 0;
 
-// D10: the calling thread's whole MXCSR, the same value as every engine thread's
-// (on_thread_start, src/thread/ThreadHooks.cpp): flush to zero and denormals are zero
-// on, every exception masked, round to nearest, no sticky flags. Fibers do not carry
-// MXCSR, so all engine threads must have exactly the same bits.
+// D10: the engine's floating-point mode, the same on every engine thread. Fibers do not
+// carry it (fcontext with BOOST_USE_TSX, D11), so a fiber runs with the mode of
+// whichever thread resumes it. Both values are set, never OR-ed in: a Linux thread
+// inherits its creator's, a Windows thread starts from the OS default.
+//   MXCSR 0x9FC0: flush to zero and denormals are zero on, every exception masked,
+//     round to nearest, no sticky flags.
+//   x87 control word: each OS's default, every exception masked, round to nearest.
+//     Precision is 64-bit on Linux (0x37F; `long double` is the 80-bit type) and
+//     53-bit on Windows (0x27F; `long double` is `double`). Engine code does not use
+//     x87, but the switch_fiber() check (os) compares it. MSVC has no x64 inline
+//     assembly and leaves it alone; its code never uses x87.
+constexpr unsigned kEngineMxcsr = 0x9FC0u;
+#if defined(_WIN32)
+constexpr unsigned short kEngineX87ControlWord = 0x27Fu;
+#else
+constexpr unsigned short kEngineX87ControlWord = 0x37Fu;
+#endif
+
 void apply_float_mode()
 {
-    _mm_setcsr(0x9FC0u);
+    _mm_setcsr(kEngineMxcsr);
+#if defined(__GNUC__) || defined(__clang__)
+    const unsigned short x87 = kEngineX87ControlWord;
+    asm volatile("fldcw %0" : : "m"(x87));
+#endif
 }
 
 void run_cpu_check()
@@ -220,8 +239,8 @@ void run_cpu_check()
         std::_Exit(kUnsupportedCpuExitCode);
     }
 
-    // D10: the main thread's MXCSR. Engine threads set the same value when they
-    // start (thread start hook); fibers run with their thread's (D11).
+    // D10: the main thread's floating-point mode. Engine threads set the same when
+    // they start (thread start hook); fibers run with their thread's (D11).
     apply_float_mode();
     g_passed = 1;
 }
@@ -251,10 +270,12 @@ extern "C" GE_BASE_API int ge_cpu_check_passed()
     return g_passed;
 }
 
-// Sets the calling thread's MXCSR (FTZ/DAZ on). Needed again by executables of the
-// Windows shared build: there this check runs in ge_base.dll's initializers,
-// and the loader then restores the main thread's initial register state
-// (MXCSR included) before the executable starts, undoing apply_float_mode().
+// Sets the calling thread's floating-point mode (MXCSR, FTZ/DAZ on, and the x87
+// control word). The thread start hook calls it on every engine thread. Needed again
+// by executables of the Windows shared build: there this check runs in ge_base.dll's
+// initializers, and the loader then restores the main thread's initial register
+// state (MXCSR and x87 included) before the executable starts, undoing
+// apply_float_mode().
 // See exe_init/float_mode.cpp.
 extern "C" GE_BASE_API void ge_cpu_check_apply_float_mode()
 {

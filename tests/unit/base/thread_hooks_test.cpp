@@ -1,5 +1,5 @@
 // The thread start and exit hooks (ge/base/ThreadHooks.h): each engine thread gets
-// the engine's MXCSR and a default context of its own, and loses the context at exit. Death
+// the engine's floating-point mode and a default context of its own, and loses the context at exit. Death
 // tests for misuse (Debug and Development, where asserts are on).
 
 #include <doctest/doctest.h>
@@ -26,6 +26,32 @@ constexpr unsigned kEngineMxcsr = 0x9FC0u;
 // would keep the last two. The invalid-operation flag is set too.
 constexpr unsigned kForeignMxcsr = (0x1F80u & ~0x0200u) | 0x6000u | 0x0001u;
 
+// MSVC has no x64 inline assembly; there the engine leaves x87 alone.
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+// Every engine thread's x87 control word (D10): the OS default, every exception masked,
+// round to nearest; 64-bit precision on Linux, 53-bit on Windows.
+#    if defined(_WIN32)
+constexpr unsigned short kEngineX87 = 0x27Fu;
+#    else
+constexpr unsigned short kEngineX87 = 0x37Fu;
+#    endif
+// What the test thread starts from: round toward zero (bits 10-11) and 64-bit precision,
+// exceptions still masked. Different from the engine's on both OSes.
+constexpr unsigned short kForeignX87 = 0xF7Fu;
+
+void set_x87(unsigned short control) noexcept
+{
+    asm volatile("fldcw %0" : : "m"(control));
+}
+
+unsigned short x87() noexcept
+{
+    unsigned short control = 0;
+    asm volatile("fnstcw %0" : "=m"(control));
+    return control;
+}
+#endif
+
 struct Seen {
     FiberContext* before = reinterpret_cast<FiberContext*>(1);
     FiberContext* during = nullptr;
@@ -34,16 +60,21 @@ struct Seen {
     bool has_counters = false;
     void* scratch = reinterpret_cast<void*>(1);
     unsigned mxcsr = 0;
+    unsigned short x87 = 0;
 };
 
 }  // namespace
 
 TEST_CASE(
-    "on_thread_start gives a thread the engine's MXCSR and its own context; on_thread_exit takes the context away")
+    "on_thread_start gives a thread the engine's floating-point mode and its own context; on_thread_exit takes the "
+    "context away")
 {
     Seen seen;
     std::thread thread([&] {
         _mm_setcsr(kForeignMxcsr);
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+        set_x87(kForeignX87);
+#endif
         seen.before = ge::current_fiber_context();
 
         char name[16] = {};
@@ -56,6 +87,9 @@ TEST_CASE(
         seen.has_counters = seen.during != nullptr && seen.during->memory_counters != nullptr;
         seen.scratch = seen.during != nullptr ? seen.during->scratch_allocator : nullptr;
         seen.mxcsr = _mm_getcsr();
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+        seen.x87 = x87();
+#endif
 
         ge::on_thread_exit();
         seen.after = ge::current_fiber_context();
@@ -69,6 +103,9 @@ TEST_CASE(
     CHECK(seen.scratch == nullptr);
     // The control bits; the sticky flags (bits 0-5) may have been raised since the hook.
     CHECK((seen.mxcsr & ~0x3Fu) == kEngineMxcsr);
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+    CHECK(seen.x87 == kEngineX87);
+#endif
     CHECK(seen.after == nullptr);
 }
 

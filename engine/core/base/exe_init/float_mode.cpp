@@ -3,8 +3,8 @@
 //
 // In the shared build the CPU check runs in ge_base.dll's initializers, inside
 // the loader. When the loader has initialized every DLL it resumes the main
-// thread from its initial register state, MXCSR included, so the MXCSR value
-// the check set is lost before the executable's own startup code runs. This
+// thread from its initial register state, MXCSR and the x87 control word included,
+// so the floating-point mode the check set is lost before the executable's own startup code runs. This
 // object sets it again from the executable's earliest initializers. The check
 // itself already ran: on an unsupported CPU the process ended in ge_base.dll.
 // Not needed on Linux, where shared-library initializers run on the main thread
