@@ -11,8 +11,8 @@
 #if defined(_WIN32)
 #    include <windows.h>
 #else
-#    include <setjmp.h>
-#    include <signal.h>
+#    include <setjmp.h>  // NOLINT(modernize-deprecated-headers): POSIX sigsetjmp, not in <csetjmp>
+#    include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX sigaction, not in <csignal>
 #    include <unistd.h>
 
 #    include <cstdio>
@@ -136,8 +136,8 @@ TEST_CASE("virtual memory: page constants")
 
 TEST_CASE("virtual memory: committed pages read as zero, keep their contents, and read as zero after decommit")
 {
-    constexpr usize kReserved = 1024 * 1024;
-    constexpr usize kCommitted = 64 * 1024;
+    constexpr usize kReserved = 1024 * usize{1024};
+    constexpr usize kCommitted = 64 * usize{1024};
     ge::Result<void*> range = ge::os::reserve(kReserved);
     REQUIRE(range.has_value());
     auto* base = static_cast<u8*>(*range);
@@ -203,7 +203,7 @@ TEST_CASE("virtual memory: large pages, if this process can have them")
     const ge::os::LargePageKind kind = ge::os::large_page_kind();
     if (large == 0) {
         CHECK(kind == ge::os::LargePageKind::none);
-        ge::Result<void*> none = ge::os::allocate_large_pages(2 * 1024 * 1024);
+        ge::Result<void*> none = ge::os::allocate_large_pages(2 * usize{1024} * 1024);
         REQUIRE_FALSE(none.has_value());
         CHECK(none.error().code == ge::ErrorCode::unsupported);
         MESSAGE("no large pages for this process");
@@ -255,10 +255,19 @@ usize max_map_count()
     if (file == nullptr) {
         return 0;
     }
-    unsigned long long limit = 0;
-    const bool read = std::fscanf(file, "%llu", &limit) == 1;
+    char text[32] = {};
+    const bool read = std::fgets(text, sizeof(text), file) != nullptr;
     std::fclose(file);
-    return read ? static_cast<usize>(limit) : 0;
+    if (!read) {
+        return 0;
+    }
+    char* end = nullptr;
+    const unsigned long long limit = std::strtoull(text, &end, 10);
+    // Not a number, or something other than the line's end after it.
+    if (end == text || (*end != '\n' && *end != '\0')) {
+        return 0;
+    }
+    return static_cast<usize>(limit);
 }
 
 // Above this the test would take too long and too much kernel memory.

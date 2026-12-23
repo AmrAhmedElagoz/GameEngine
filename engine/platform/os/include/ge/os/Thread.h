@@ -87,7 +87,7 @@ struct ThreadDesc {
     // Usable stack bytes, rounded up to whole pages. Reserved, not committed: pages
     // cost memory only once they are used. Write the size a normal build needs;
     // create() enlarges it in sanitizer builds, as Fiber::create() does.
-    usize stack_size = 1024 * 1024;
+    usize stack_size = 1024 * usize{1024};
 
     // Priority and affinity are requests: if the OS refuses one, the thread starts
     // without it.

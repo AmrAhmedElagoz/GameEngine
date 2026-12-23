@@ -52,6 +52,7 @@ template <class Body>
 void run_threads(u32 count, Body body)
 {
     std::vector<std::thread> threads;
+    threads.reserve(count);
     for (u32 i = 0; i < count; ++i) {
         threads.emplace_back(body, i);
     }
@@ -111,6 +112,7 @@ TEST_CASE("Mutex: threads that sleep are woken")
     u32 entered = 0;
     mutex.lock();
     std::vector<std::thread> threads;
+    threads.reserve(4);
     for (u32 i = 0; i < 4; ++i) {
         threads.emplace_back([&] {
             ScopedLock lock(mutex);

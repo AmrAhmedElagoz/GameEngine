@@ -41,7 +41,7 @@ namespace ge::os {
 // x86-64 only (D10), so both are known at compile time.
 inline constexpr usize kPageSize = 4096;
 #if defined(_WIN32)
-inline constexpr usize kReserveGranularity = 64 * 1024;  // VirtualAlloc's steps
+inline constexpr usize kReserveGranularity = 64 * usize{1024};  // VirtualAlloc's steps
 #else
 inline constexpr usize kReserveGranularity = kPageSize;
 #endif
