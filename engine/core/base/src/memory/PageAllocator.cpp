@@ -11,33 +11,33 @@ namespace ge {
 namespace {
 
 // Written only while no other engine thread runs (install and uninstall rules), and
-// published by g_installed: a thread that sees it set sees the hooks.
-constinit PageAllocatorHooks g_hooks{};
-constinit std::atomic<bool> g_installed{false};
+// published by g_page_hooks_installed: a thread that sees it set sees the hooks.
+constinit PageAllocatorHooks g_page_hooks{};
+constinit std::atomic<bool> g_page_hooks_installed{false};
 
 // Alive reservations. Relaxed: counts, read for logs and the uninstall check.
-constinit std::atomic<i64> g_reservations{0};
-constinit std::atomic<i64> g_reserved_bytes{0};
+constinit std::atomic<i64> g_page_reservations{0};
+constinit std::atomic<i64> g_page_reserved_bytes{0};
 
 // Asserts that a hook is installed; with asserts compiled out, returns whether one is.
-bool installed(const char* caller) noexcept
+bool page_hooks_installed(const char* caller) noexcept
 {
-    const bool is = g_installed.load(std::memory_order_acquire);
+    const bool is = g_page_hooks_installed.load(std::memory_order_acquire);
     GE_ASSERT(is, "{}: no page allocator is installed (os::initialize() installs it, F5.1)", caller);
     return is;
 }
 
-void count_reservation(usize size) noexcept
+void count_page_reservation(usize size) noexcept
 {
-    g_reservations.fetch_add(1, std::memory_order_relaxed);
-    g_reserved_bytes.fetch_add(static_cast<i64>(size), std::memory_order_relaxed);
+    g_page_reservations.fetch_add(1, std::memory_order_relaxed);
+    g_page_reserved_bytes.fetch_add(static_cast<i64>(size), std::memory_order_relaxed);
 }
 
 }  // namespace
 
 void install_page_allocator(const PageAllocatorHooks& hooks) noexcept
 {
-    GE_ASSERT(!g_installed.load(std::memory_order_relaxed),
+    GE_ASSERT(!g_page_hooks_installed.load(std::memory_order_relaxed),
               "install_page_allocator: a page allocator is installed already");
     GE_ASSERT(hooks.reserve != nullptr && hooks.commit != nullptr && hooks.decommit != nullptr
                   && hooks.release != nullptr && hooks.protect != nullptr && hooks.allocate_large_pages != nullptr,
@@ -48,97 +48,98 @@ void install_page_allocator(const PageAllocatorHooks& hooks) noexcept
     GE_ASSERT(
         hooks.large_page_size == 0 || (has_single_bit(hooks.large_page_size) && hooks.large_page_size > kPageSize),
         "install_page_allocator: large page size {} is not 0 or a power of two above a page", hooks.large_page_size);
-    g_hooks = hooks;
-    g_installed.store(true, std::memory_order_release);
+    g_page_hooks = hooks;
+    g_page_hooks_installed.store(true, std::memory_order_release);
 }
 
 void uninstall_page_allocator() noexcept
 {
-    GE_ASSERT(g_installed.load(std::memory_order_relaxed), "uninstall_page_allocator: none is installed");
-    GE_ASSERT(g_reservations.load(std::memory_order_relaxed) == 0,
+    GE_ASSERT(g_page_hooks_installed.load(std::memory_order_relaxed), "uninstall_page_allocator: none is installed");
+    GE_ASSERT(g_page_reservations.load(std::memory_order_relaxed) == 0,
               "uninstall_page_allocator: {} reservations ({} bytes) are still alive; release them first",
-              g_reservations.load(std::memory_order_relaxed), g_reserved_bytes.load(std::memory_order_relaxed));
-    g_installed.store(false, std::memory_order_release);
-    g_hooks = PageAllocatorHooks{};
+              g_page_reservations.load(std::memory_order_relaxed),
+              g_page_reserved_bytes.load(std::memory_order_relaxed));
+    g_page_hooks_installed.store(false, std::memory_order_release);
+    g_page_hooks = PageAllocatorHooks{};
 }
 
 bool page_allocator_installed() noexcept
 {
-    return g_installed.load(std::memory_order_acquire);
+    return g_page_hooks_installed.load(std::memory_order_acquire);
 }
 
 Result<void*> page_reserve(usize size) noexcept
 {
-    if (!installed("page_reserve")) [[unlikely]] {
+    if (!page_hooks_installed("page_reserve")) [[unlikely]] {
         return unexpected(ErrorCode::unsupported);
     }
-    Result<void*> range = g_hooks.reserve(size);
+    Result<void*> range = g_page_hooks.reserve(size);
     if (range) {
-        count_reservation(size);
+        count_page_reservation(size);
     }
     return range;
 }
 
 Result<void> page_commit(void* address, usize size) noexcept
 {
-    if (!installed("page_commit")) [[unlikely]] {
+    if (!page_hooks_installed("page_commit")) [[unlikely]] {
         return unexpected(ErrorCode::unsupported);
     }
-    return g_hooks.commit(address, size);
+    return g_page_hooks.commit(address, size);
 }
 
 void page_decommit(void* address, usize size) noexcept
 {
-    if (installed("page_decommit")) [[likely]] {
-        g_hooks.decommit(address, size);
+    if (page_hooks_installed("page_decommit")) [[likely]] {
+        g_page_hooks.decommit(address, size);
     }
 }
 
 void page_release(void* address, usize size) noexcept
 {
-    if (installed("page_release")) [[likely]] {
-        g_hooks.release(address, size);
-        g_reservations.fetch_sub(1, std::memory_order_relaxed);
-        g_reserved_bytes.fetch_sub(static_cast<i64>(size), std::memory_order_relaxed);
+    if (page_hooks_installed("page_release")) [[likely]] {
+        g_page_hooks.release(address, size);
+        g_page_reservations.fetch_sub(1, std::memory_order_relaxed);
+        g_page_reserved_bytes.fetch_sub(static_cast<i64>(size), std::memory_order_relaxed);
     }
 }
 
 Result<void> page_protect(void* address, usize size, PageAccess access) noexcept
 {
-    if (!installed("page_protect")) [[unlikely]] {
+    if (!page_hooks_installed("page_protect")) [[unlikely]] {
         return unexpected(ErrorCode::unsupported);
     }
-    return g_hooks.protect(address, size, access);
+    return g_page_hooks.protect(address, size, access);
 }
 
 Result<void*> page_allocate_large(usize size) noexcept
 {
-    if (!installed("page_allocate_large")) [[unlikely]] {
+    if (!page_hooks_installed("page_allocate_large")) [[unlikely]] {
         return unexpected(ErrorCode::unsupported);
     }
-    if (g_hooks.large_page_size == 0) {
+    if (g_page_hooks.large_page_size == 0) {
         return unexpected(ErrorCode::unsupported);
     }
-    Result<void*> range = g_hooks.allocate_large_pages(size);
+    Result<void*> range = g_page_hooks.allocate_large_pages(size);
     if (range) {
-        count_reservation(size);
+        count_page_reservation(size);
     }
     return range;
 }
 
 usize page_reserve_granularity() noexcept
 {
-    return installed("page_reserve_granularity") ? g_hooks.reserve_granularity : 0;
+    return page_hooks_installed("page_reserve_granularity") ? g_page_hooks.reserve_granularity : 0;
 }
 
 usize large_page_size() noexcept
 {
-    return installed("large_page_size") ? g_hooks.large_page_size : 0;
+    return page_hooks_installed("large_page_size") ? g_page_hooks.large_page_size : 0;
 }
 
 PageReservationStats page_reservation_stats() noexcept
 {
-    return {g_reservations.load(std::memory_order_relaxed), g_reserved_bytes.load(std::memory_order_relaxed)};
+    return {g_page_reservations.load(std::memory_order_relaxed), g_page_reserved_bytes.load(std::memory_order_relaxed)};
 }
 
 }  // namespace ge
