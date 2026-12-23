@@ -1,6 +1,5 @@
-// F5.7: how ge/os/Thread.h, Futex.h and Sync.h are meant to be used. Only compiled
-// for now, because Thread is not implemented yet; moves to tests/unit/os/ and runs as a
-// test once it is.
+// F5.7: how ge/os/Thread.h, Futex.h and Sync.h are meant to be used. The tests of
+// what they promise are thread_test.cpp, futex_test.cpp and sync_test.cpp.
 
 #include <doctest/doctest.h>
 

@@ -76,6 +76,10 @@ struct CpuSet {
     }
 };
 
+namespace detail {
+struct ThreadStart;  // os's code that runs on the new thread
+}
+
 struct ThreadDesc {
     ThreadEntry entry = nullptr;  // required
     void* user_data = nullptr;
@@ -125,6 +129,8 @@ public:
     [[nodiscard]] bool is_empty() const noexcept { return m_native == 0; }
 
 private:
+    friend struct detail::ThreadStart;
+
     u64 m_native = 0;  // pthread_t or HANDLE
     ThreadEntry m_entry = nullptr;
     void* m_user_data = nullptr;

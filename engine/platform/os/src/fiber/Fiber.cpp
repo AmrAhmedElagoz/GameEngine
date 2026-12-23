@@ -6,29 +6,15 @@
 
 #include "ge/os/Fiber.h"
 
+#include "common/Sanitizers.h"
 #include "fiber/FiberPlatform.h"
 
-#if defined(__has_feature)
-#    if __has_feature(address_sanitizer)
-#        define GE_FIBER_ASAN 1
-#    endif
-#    if __has_feature(thread_sanitizer)
-#        define GE_FIBER_TSAN 1
-#    endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) && !defined(GE_FIBER_ASAN)  // GCC
-#    define GE_FIBER_ASAN 1
-#endif
-#if defined(__SANITIZE_THREAD__) && !defined(GE_FIBER_TSAN)
-#    define GE_FIBER_TSAN 1
-#endif
-
-#if GE_FIBER_ASAN
+#if GE_OS_ASAN
 #    include <sanitizer/asan_interface.h>
 #    include <sanitizer/common_interface_defs.h>
 #    include <sanitizer/lsan_interface.h>
 #endif
-#if GE_FIBER_TSAN
+#if GE_OS_TSAN
 #    include <sanitizer/tsan_interface.h>
 #endif
 
@@ -53,15 +39,6 @@ namespace ge::os {
 namespace {
 
 using detail::FiberStack;
-
-// D11: the only place that enlarges stacks for the sanitizers.
-#if GE_FIBER_ASAN
-constexpr usize kStackScale = 4;
-#elif GE_FIBER_TSAN
-constexpr usize kStackScale = 2;
-#else
-constexpr usize kStackScale = 1;
-#endif
 
 // More than the address space: the OS refuses it. Keeps the arithmetic below from
 // wrapping around for absurd sizes.
@@ -146,7 +123,7 @@ struct FiberAccess {
                                               [[maybe_unused]] void* fake_stack) noexcept
     {
         Fiber& previous = *self.m_resumed_by;
-#if GE_FIBER_ASAN
+#if GE_OS_ASAN
         const void* previous_low = nullptr;
         usize previous_size = 0;
         __sanitizer_finish_switch_fiber(fake_stack, &previous_low, &previous_size);
@@ -180,12 +157,12 @@ struct FiberAccess {
         to.m_resumed_by = &from;
 
         void* fake_stack = nullptr;
-#if GE_FIBER_ASAN
+#if GE_OS_ASAN
         const bool to_thread = to.m_kind == Fiber::Kind::adopted_thread;
         __sanitizer_start_switch_fiber(&fake_stack, to_thread ? to.m_tool_state[0] : to.m_stack_low,
                                        to_thread ? reinterpret_cast<usize>(to.m_tool_state[1]) : to.m_stack_size);
 #endif
-#if GE_FIBER_TSAN
+#if GE_OS_TSAN
         // Flags 0: what the thread did before the switch happens before what it does
         // after it. Switches between threads get no order from this, so a missing
         // release/acquire in the scheduler is still reported.
@@ -229,7 +206,7 @@ Result<void> Fiber::create(const FiberDesc& desc) noexcept
     GE_ASSERT(desc.entry != nullptr, "FiberDesc::entry is required");
 
     const usize requested = desc.stack_size < kMaxStackSize ? desc.stack_size : kMaxStackSize;
-    const Result<FiberStack> stack = detail::allocate_fiber_stack(requested * kStackScale);
+    const Result<FiberStack> stack = detail::allocate_fiber_stack(requested * detail::kSanitizerStackScale);
     if (!stack) {
         return unexpected(stack.error());
     }
@@ -253,12 +230,12 @@ Result<void> Fiber::create(const FiberDesc& desc) noexcept
     store_field<const void*>(m_context, kDeallocationStackOffset, stack->region);
 #endif
 
-#if GE_FIBER_ASAN
+#if GE_OS_ASAN
     // LeakSanitizer does not know this stack: a block referenced only from a
     // suspended fiber would be reported as leaked.
     __lsan_register_root_region(m_stack_low, m_stack_size);
 #endif
-#if GE_FIBER_TSAN
+#if GE_OS_TSAN
     m_tool_state[0] = __tsan_create_fiber(0);
     __tsan_set_fiber_name(m_tool_state[0], desc.name);
 #endif
@@ -270,7 +247,7 @@ Result<void> Fiber::create(const FiberDesc& desc) noexcept
 Result<void> Fiber::adopt_thread() noexcept
 {
     GE_ASSERT(is_empty(), "Fiber::adopt_thread on a fiber that is in use");
-#if GE_FIBER_TSAN
+#if GE_OS_TSAN
     m_tool_state[0] = __tsan_get_current_fiber();
 #endif
     m_thread_id = detail::current_thread_token();
@@ -287,13 +264,13 @@ void Fiber::destroy() noexcept
     if (m_kind == Kind::created) {
         GE_ASSERT(m_state == State::suspended,
                   "a running fiber was destroyed (or one whose last switch has not finished)");
-#if GE_FIBER_ASAN
+#if GE_OS_ASAN
         // Frames left on the stack have poisoned redzones; the next user of these
         // addresses must not inherit them.
         __asan_unpoison_memory_region(m_stack_low, m_stack_size);
         __lsan_unregister_root_region(m_stack_low, m_stack_size);
 #endif
-#if GE_FIBER_TSAN
+#if GE_OS_TSAN
         __tsan_destroy_fiber(m_tool_state[0]);
 #endif
         detail::free_fiber_stack(m_stack_low, m_stack_size);
