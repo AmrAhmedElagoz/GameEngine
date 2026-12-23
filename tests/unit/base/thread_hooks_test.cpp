@@ -1,5 +1,5 @@
 // The thread start and exit hooks (ge/base/ThreadHooks.h): each engine thread gets
-// FTZ/DAZ and a default context of its own, and loses the context at exit. Death
+// the engine's MXCSR and a default context of its own, and loses the context at exit. Death
 // tests for misuse (Debug and Development, where asserts are on).
 
 #include <doctest/doctest.h>
@@ -18,8 +18,13 @@ using ge::FiberContext;
 
 namespace {
 
-constexpr unsigned kFtzDaz = 0x8040u;
-constexpr unsigned kRoundTowardZero = 0x6000u;
+// Every engine thread's MXCSR (D10): FTZ and DAZ on, every exception masked, round to
+// nearest, no sticky flags.
+constexpr unsigned kEngineMxcsr = 0x9FC0u;
+// What the test thread starts from, all of it different: FTZ/DAZ off, round toward
+// zero, the divide-by-zero exception unmasked (bit 9 clear). A hook that OR-ed bits in
+// would keep the last two. The invalid-operation flag is set too.
+constexpr unsigned kForeignMxcsr = (0x1F80u & ~0x0200u) | 0x6000u | 0x0001u;
 
 struct Seen {
     FiberContext* before = reinterpret_cast<FiberContext*>(1);
@@ -33,11 +38,12 @@ struct Seen {
 
 }  // namespace
 
-TEST_CASE("on_thread_start gives a thread FTZ/DAZ and its own context; on_thread_exit takes the context away")
+TEST_CASE(
+    "on_thread_start gives a thread the engine's MXCSR and its own context; on_thread_exit takes the context away")
 {
     Seen seen;
     std::thread thread([&] {
-        _mm_setcsr(0x1F80u | kRoundTowardZero);  // FTZ/DAZ off; a rounding mode the hook must keep
+        _mm_setcsr(kForeignMxcsr);
         seen.before = ge::current_fiber_context();
 
         char name[16] = {};
@@ -61,8 +67,8 @@ TEST_CASE("on_thread_start gives a thread FTZ/DAZ and its own context; on_thread
     CHECK(seen.tag == ge::kMemoryTagUnknown);
     CHECK(seen.has_counters);  // F2.2: a counter slot of its own
     CHECK(seen.scratch == nullptr);
-    CHECK((seen.mxcsr & kFtzDaz) == kFtzDaz);
-    CHECK((seen.mxcsr & 0x6000u) == kRoundTowardZero);
+    // The control bits; the sticky flags (bits 0-5) may have been raised since the hook.
+    CHECK((seen.mxcsr & ~0x3Fu) == kEngineMxcsr);
     CHECK(seen.after == nullptr);
 }
 

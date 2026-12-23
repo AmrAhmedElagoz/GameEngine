@@ -14,12 +14,16 @@
 //       ge::on_thread_exit();
 //   }
 //
-// What base does in them so far: FTZ/DAZ on for the thread (D10), the thread's own
-// default FiberContext made the current context (F1.6), and the thread's log ring
-// (F1.4; the name, cut to 15 bytes, appears in its log lines; at exit the writer
-// empties and frees the ring), the Tracy thread name (F1.5), and a memory-tag
-// counter slot, added into the totals at exit (F2.2). The OS part (the name debuggers
-// show, the alternate signal stack, the stack guarantee, priority, affinity) is os's.
+// What base does in them so far:
+//   - the thread's whole MXCSR set to one value, FTZ/DAZ on (D10). Every engine thread
+//     has exactly the same bits, since fibers run with their thread's (D11);
+//   - the thread's own default FiberContext made the current context (F1.6);
+//   - the thread's log ring (F1.4; the name, cut to 15 bytes, appears in its log
+//     lines; at exit the writer empties and frees the ring);
+//   - the Tracy thread name (F1.5);
+//   - a memory-tag counter slot, added into the totals at exit (F2.2).
+// The OS part (the name debuggers show, the alternate signal stack, the stack
+// guarantee, priority, affinity) is os's.
 //
 // Rules
 //   - Once per thread, on that thread: on_thread_start() before any other engine

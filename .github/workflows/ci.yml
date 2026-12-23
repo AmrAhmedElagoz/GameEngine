@@ -233,6 +233,15 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
+      # F5.8, plan 2.1: the bare fiber switch, for the M1 backend decision. Profile is
+      # the configuration budgets are measured in. The numbers go to this step's log and
+      # never fail the job: a shared runner's timings are noisy, and its kind of core is
+      # unknown.
+      - name: Fiber switch benchmark
+        if: matrix.preset == 'linux-clang' && matrix.config == 'Profile'
+        run: build/${{ matrix.preset }}/tests/performance/Profile/ge_bench_os_fiber
+        continue-on-error: true
+
       # Saved after failed tests or a failed build too: what did compile is still
       # good. Stopping the server first makes sure every file is written.
       - name: Stop the compiler cache
@@ -529,6 +538,13 @@ jobs:
       - name: Lock benchmark (Mutex against SRWLOCK)
         if: matrix.config == 'Shipping'
         run: build/${{ matrix.preset }}/tests/performance/Shipping/ge_bench_os_locks.exe
+        continue-on-error: true
+
+      # F5.8: the fiber switch on real Windows, for the M1 backend decision. Windows
+      # Profile is built only nightly, and Shipping has the same code generation (D21).
+      - name: Fiber switch benchmark
+        if: matrix.config == 'Shipping'
+        run: build/${{ matrix.preset }}/tests/performance/Shipping/ge_bench_os_fiber.exe
         continue-on-error: true
 
       - name: Stop the compiler cache

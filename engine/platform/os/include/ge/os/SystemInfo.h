@@ -6,7 +6,7 @@
 // for the startup log (F5.1), and for code that has a faster path on newer CPUs.
 //
 //   const ge::os::CpuTopology& topology = ge::os::cpu_topology();
-//   const u32 workers = topology.usable_count - 1;  // the main thread takes part too
+//   const u32 workers = topology.parallelism() - 1;  // the main thread takes part too
 //   const ge::os::CpuSet fast = topology.cpus_of_kind(ge::os::CoreKind::performance);
 //
 //   if (ge::os::cpu_info().features.has(ge::os::CpuFeature::avx512bw)) { ... }
@@ -118,12 +118,20 @@ struct CpuTopology {
     static constexpr u16 kNoCache = 0xFFFF;
 
     u32 logical_count = 0;      // online logical CPUs, usable or not
-    u32 usable_count = 0;       // those the process may run on: what a worker count starts from
+    u32 usable_count = 0;       // those the process may run on (affinity, cgroup cpusets, processor groups)
     u32 core_count = 0;         // physical cores
     u32 performance_count = 0;  // physical cores of each kind
     u32 efficiency_count = 0;
     u32 l2_count = 0;
     u32 l3_count = 0;
+
+    // A limit on CPU time rather than on CPUs: how many CPUs' worth the process may
+    // use, rounded up; 0 if there is none. Linux: the cgroup's quota (cgroup v2
+    // `cpu.max`, v1 `cpu.cfs_quota_us` / `cpu.cfs_period_us`), the smallest along the
+    // cgroup's ancestors. Windows: a job object's hard CPU rate cap. A container started
+    // with `--cpus=2` on a 16-core host has usable_count 16 and cpu_quota 2: 15 workers
+    // would take turns on 2 CPUs' worth of time. Read once, like the rest.
+    u32 cpu_quota = 0;
 
     // False if the OS did not describe the topology (an old kernel, a container
     // without sysfs): then every logical CPU is its own core of kind performance,
@@ -135,6 +143,13 @@ struct CpuTopology {
     CacheGroup l3[kMaxCpus] = {};    // the first l3_count
 
     [[nodiscard]] bool is_hybrid() const noexcept { return efficiency_count != 0; }
+
+    // How many threads can run at the same time: usable_count, or cpu_quota if that is
+    // smaller. What a worker count starts from.
+    [[nodiscard]] u32 parallelism() const noexcept
+    {
+        return cpu_quota != 0 && cpu_quota < usable_count ? cpu_quota : usable_count;
+    }
 
     // The usable logical CPUs of one kind, ready for ThreadDesc::affinity.
     [[nodiscard]] GE_OS_API CpuSet cpus_of_kind(CoreKind kind) const noexcept;

@@ -7,6 +7,12 @@ target_link_libraries(ge_bench_os_locks PRIVATE ge::os ge::build_settings)
 set_target_properties(ge_bench_os_locks PROPERTIES FOLDER "tests/performance")
 _ge_link_runtime(ge_bench_os_locks)
 
+# F5.8, plan 2.1: the bare fiber switch, including the MXCSR case (os/KT.md).
+add_executable(ge_bench_os_fiber os/fiber_benchmark.cpp)
+target_link_libraries(ge_bench_os_fiber PRIVATE ge::os ge::build_settings)
+set_target_properties(ge_bench_os_fiber PROPERTIES FOLDER "tests/performance")
+_ge_link_runtime(ge_bench_os_fiber)
+
 add_executable(ge_bench_base_log base/log_benchmark.cpp)
 target_link_libraries(ge_bench_base_log PRIVATE ge::base ge::os ge::build_settings)
 set_target_properties(ge_bench_base_log PROPERTIES FOLDER "tests/performance")

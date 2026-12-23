@@ -17,9 +17,13 @@ namespace {
 // it needs no thread-local wrapper call and nothing runs for it at thread exit.
 constinit thread_local FiberContext t_thread_context{};
 
-// D10: MXCSR bits 15 (flush to zero) and 6 (denormals are zero). The same bits as
-// the main thread's (baseline/cpu_check.cpp) and every new fiber's (os, F5.8).
-constexpr unsigned kFtzDaz = 0x8040u;
+// D10: the whole MXCSR, the same value as the main thread's (baseline/cpu_check.cpp):
+// flush to zero (bit 15) and denormals are zero (bit 6) on, every exception masked
+// (bits 7-12), round to nearest, no sticky flags. Set, not OR-ed in: a Linux thread
+// inherits its creator's rounding mode and masks, a Windows thread starts at 0x1F80.
+// Fibers do not carry MXCSR (fcontext with BOOST_USE_TSX), so a fiber runs with the
+// bits of whichever thread resumes it, and every engine thread must have the same.
+constexpr unsigned kMxcsr = 0x9FC0u;
 
 }  // namespace
 
@@ -29,7 +33,7 @@ void on_thread_start(const char* name) noexcept
     GE_ASSERT(current_fiber_context() == nullptr,
               "on_thread_start() called twice on this thread, or after a context was set on it");
 
-    _mm_setcsr(_mm_getcsr() | kFtzDaz);
+    _mm_setcsr(kMxcsr);
 
     t_thread_context = FiberContext{};
     // F2.2: a counter slot, before anything here allocates (the log ring below). With

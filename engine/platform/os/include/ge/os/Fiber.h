@@ -39,14 +39,21 @@
 //     Tracy: the scheduler sets the context pointer and emits the markers around
 //     every switch (F6.8, F6.12), so the bare switch can be measured (2.1).
 //
-// What a switch saves: the callee-saved registers, the stack pointer, MXCSR and
-// the x87 control word; on Windows also XMM6-15 and the TIB stack fields. The
-// floating-point mode therefore belongs to the fiber. A new fiber starts with
-// FTZ/DAZ on and the default x87 control word (D10).
+// What a switch saves: the callee-saved registers and the stack pointer; on
+// Windows also XMM6-15 and the TIB stack fields. Not the floating-point mode: a
+// fiber runs with the mode of the thread it is on, and every engine thread has the
+// same (D10: FTZ/DAZ on, round to nearest, all exceptions masked, the OS's default
+// x87 control word). So:
+//   - Never change the rounding mode, FTZ/DAZ or the exception masks and switch
+//     away before putting them back. Debug and Development assert it: a fiber must
+//     come back from switch_fiber() with the control bits it left with.
+//   - The sticky exception flags belong to the thread, not the fiber, like errno:
+//     never read them across a switch.
 //
 // Backends: GE_FIBER_BACKEND (CMake) picks the implementation; this header is the
-// same for all of them. So far there is one, fcontext (Boost.Context's assembly), on
-// both OSes. own, win32 and ucontext follow (D11).
+// same for all of them. There is one, fcontext (Boost.Context's assembly), on both
+// OSes; the name "own" is reserved for an engine assembly switch, if one is ever
+// needed (D11).
 
 #include "ge/base/Compiler.h"
 #include "ge/base/Error.h"
