@@ -1,5 +1,5 @@
-// F5.13: how ge/os/SystemInfo.h is meant to be used. Only compiled while the header
-// is under review; moves to tests/unit/os/ and runs as a test once it is implemented.
+// F5.13: how ge/os/SystemInfo.h is meant to be used. What it promises is tested in
+// system_info_test.cpp.
 
 #include <doctest/doctest.h>
 
@@ -31,9 +31,10 @@ void log_system(char* line, usize capacity)
 
     std::snprintf(line, capacity, "OS: %s (%u.%u.%u)%s%s", os.name, os.major, os.minor, os.build,
                   os.wine_version[0] != '\0' ? ", Wine " : "", os.wine_version);
-    std::snprintf(line, capacity, "CPU: %s, %u cores (%u performance, %u efficiency), %u of %u logical CPUs usable",
+    std::snprintf(line, capacity,
+                  "CPU: %s, %u cores (%u performance, %u efficiency, %u low-power), %u of %u logical CPUs usable",
                   cpu.brand, topology.core_count, topology.performance_count, topology.efficiency_count,
-                  topology.usable_count, topology.logical_count);
+                  topology.low_power_count, topology.usable_count, topology.logical_count);
     if (topology.cpu_quota != 0) {
         std::snprintf(line, capacity, "CPU quota: %u CPUs' worth of time", topology.cpu_quota);
     }
@@ -64,17 +65,24 @@ WorkerPlan plan_workers()
 {
     const CpuTopology& topology = ge::os::cpu_topology();
     WorkerPlan plan;
-    // parallelism(), not usable_count: in a container with a CPU quota (a dedicated
-    // server, phase 5), more workers than the quota only take turns.
-    const u32 parallel = topology.parallelism();
-    plan.count = parallel > 1 ? parallel - 1 : 1;  // the main thread takes part
     if (topology.is_hybrid()) {
+        // Low-power cores (Meteor Lake) are in neither set: workers never use them.
         plan.frame_cpus = topology.cpus_of_kind(CoreKind::performance);
         plan.background_cpus = topology.cpus_of_kind(CoreKind::efficiency);
     } else {
         plan.frame_cpus = topology.usable_cpus();
         plan.background_cpus = plan.frame_cpus;
     }
+    // One worker per CPU the two sets hold (once on a CPU with one kind), capped by
+    // parallelism(): in a container with a CPU quota (a dedicated server, phase 5), more
+    // workers than the quota only take turns. The main thread takes part.
+    u32 cpus = plan.frame_cpus.count();
+    if (topology.is_hybrid()) {
+        cpus += plan.background_cpus.count();
+    }
+    const u32 parallel = topology.parallelism();
+    const u32 capped = cpus < parallel ? cpus : parallel;
+    plan.count = capped > 1 ? capped - 1 : 1;
     return plan;
 }
 

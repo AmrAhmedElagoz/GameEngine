@@ -167,6 +167,34 @@ GE_NOINLINE u32 use_stack(usize bytes)
 
 }  // namespace
 
+// --- CpuSet ----------------------------------------------------------------------------
+
+TEST_CASE("CpuSet: add, contains, count, is_empty")
+{
+    static_assert(CpuSet{}.count() == 0 && CpuSet{}.is_empty());
+    constexpr CpuSet kSome = [] {
+        CpuSet set;
+        for (const u32 cpu : {0u, 1u, 63u, 64u, 200u, CpuSet::kMaxCpus - 1}) {
+            set.add(cpu);
+        }
+        set.add(64);  // twice: still one CPU
+        return set;
+    }();
+    static_assert(kSome.count() == 6);
+    CHECK(kSome.count() == 6);
+    CHECK(!kSome.is_empty());
+    CHECK(kSome.contains(63));
+    CHECK(kSome.contains(64));
+    CHECK(!kSome.contains(2));
+    CHECK(!kSome.contains(CpuSet::kMaxCpus));  // out of range: not in any set
+
+    CpuSet all;
+    for (u32 cpu = 0; cpu < CpuSet::kMaxCpus; ++cpu) {
+        all.add(cpu);
+    }
+    CHECK(all.count() == CpuSet::kMaxCpus);
+}
+
 // --- Starting and joining ------------------------------------------------------------
 
 TEST_CASE("thread: runs the entry once with its user data; join() empties the object")

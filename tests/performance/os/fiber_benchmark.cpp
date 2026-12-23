@@ -14,8 +14,8 @@
 //
 // One switch is one direction. The number is the median of several runs, best and
 // worst next to it. The program pins itself to one logical CPU (--cpu N; by default the
-// first it may use) and prints which kind of core that is, because a hybrid CPU's
-// efficiency cores are much slower. It also prints the CPU's name: CI's runners are not
+// first performance core, F5.13) and prints which kind of core that is, because a
+// hybrid CPU's efficiency cores are much slower. It also prints the CPU's name: CI's runners are not
 // one machine, and their caches and TLBs move the ring's steps. Only compare numbers
 // from one machine and one kind of core. Use the Profile or Shipping configuration.
 
@@ -27,21 +27,10 @@
 
 #include <xmmintrin.h>
 
-#if defined(_MSC_VER)  // MSVC and clang-cl
-#    include <intrin.h>
-#else
-#    include <cpuid.h>
-#endif
-
 #include "ge/base/Types.h"
 #include "ge/os/Fiber.h"
+#include "ge/os/SystemInfo.h"
 #include "ge/os/Thread.h"
-
-#if defined(_WIN32)
-#    include <windows.h>
-#else
-#    include <sched.h>
-#endif
 
 using ge::f64;
 using ge::u32;
@@ -62,140 +51,36 @@ constexpr u32 kExceptionFlags = 0x3F;  // all six sticky flags
 
 // --- Which CPU, and which kind of core -------------------------------------------------
 
-// The CPU's own name, from CPUID leaves 0x80000002-0x80000004, leading spaces removed.
-// ge::os::cpu_info() replaces this once F5.13 is implemented.
-void cpu_name(char (&name)[49])
-{
-    u32 registers[12] = {};
-#if defined(_MSC_VER)
-    int highest[4] = {};
-    __cpuid(highest, static_cast<int>(0x80000000));
-    const bool has_name = static_cast<u32>(highest[0]) >= 0x80000004;
-    for (u32 i = 0; has_name && i < 3; ++i) {
-        __cpuid(reinterpret_cast<int*>(registers + usize{4} * i), static_cast<int>(0x80000002 + i));
-    }
-#else
-    const bool has_name = __get_cpuid_max(0x80000000, nullptr) >= 0x80000004;
-    for (u32 i = 0; has_name && i < 3; ++i) {
-        u32* const leaf = registers + usize{4} * i;
-        __get_cpuid(0x80000002 + i, &leaf[0], &leaf[1], &leaf[2], &leaf[3]);
-    }
-#endif
-    if (!has_name) {
-        std::snprintf(name, sizeof(name), "unknown CPU");
-        return;
-    }
-    char raw[49] = {};
-    std::memcpy(raw, registers, 48);
-    const char* start = raw;
-    while (*start == ' ') {
-        ++start;
-    }
-    std::snprintf(name, sizeof(name), "%s", start);
-}
-
-#if defined(_WIN32)
-
+// The first usable performance core: where budgets are measured (F0.8).
 u32 default_cpu()
 {
+    const ge::os::CpuTopology& topology = ge::os::cpu_topology();
+    for (u32 i = 0; i < topology.logical_count; ++i) {
+        const ge::os::LogicalCpu& cpu = topology.cpus[i];
+        if (cpu.usable && cpu.kind == ge::os::CoreKind::performance) {
+            return cpu.cpu;
+        }
+    }
     return 0;
 }
 
-// "performance", "efficiency", or "one kind" when every core has the same efficiency class.
 const char* core_kind(u32 cpu)
 {
-    DWORD length = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
-    static unsigned char buffer[256 * 1024];
-    if (length == 0 || length > sizeof(buffer)
-        || GetLogicalProcessorInformationEx(RelationProcessorCore,
-                                            reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer), &length)
-            == FALSE) {
-        return "unknown kind of core";
-    }
-    BYTE highest = 0;
-    BYTE lowest = 0xFF;
-    BYTE mine = 0xFF;
-    for (DWORD offset = 0; offset < length;) {
-        const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer + offset);
-        const BYTE efficiency = info->Processor.EfficiencyClass;
-        highest = std::max(highest, efficiency);
-        lowest = std::min(lowest, efficiency);
-        const GROUP_AFFINITY& group = info->Processor.GroupMask[0];
-        if (cpu / 64 == group.Group && (group.Mask >> (cpu % 64) & 1) != 0) {
-            mine = efficiency;
-        }
-        offset += info->Size;
-    }
-    if (mine == 0xFF) {
-        return "unknown kind of core";
-    }
-    if (highest == lowest) {
-        return "one kind of core";
-    }
-    return mine == highest ? "performance core" : "efficiency core";
-}
-
-#else
-
-u32 default_cpu()
-{
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
-        for (u32 cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
-            if (CPU_ISSET(cpu, &set)) {
-                return cpu;
+    const ge::os::CpuTopology& topology = ge::os::cpu_topology();
+    for (u32 i = 0; i < topology.logical_count; ++i) {
+        if (topology.cpus[i].cpu == cpu) {
+            if (!topology.is_hybrid()) {
+                return "one kind of core";
+            }
+            switch (topology.cpus[i].kind) {
+            case ge::os::CoreKind::performance: return "performance core";
+            case ge::os::CoreKind::efficiency: return "efficiency core";
+            case ge::os::CoreKind::low_power: return "low-power core";
             }
         }
     }
-    return 0;
+    return "no such CPU";
 }
-
-// True if cpu is in a sysfs CPU list such as "0-11" or "0,2,4-7".
-bool in_cpu_list(const char* path, u32 cpu)
-{
-    FILE* file = std::fopen(path, "r");
-    if (file == nullptr) {
-        return false;
-    }
-    char text[256] = {};
-    const bool read = std::fgets(text, sizeof(text), file) != nullptr;
-    std::fclose(file);
-    if (!read) {
-        return false;
-    }
-    for (char* cursor = text; *cursor != '\0' && *cursor != '\n';) {
-        char* end = nullptr;
-        const unsigned long first = std::strtoul(cursor, &end, 10);
-        unsigned long last = first;
-        if (*end == '-') {
-            last = std::strtoul(end + 1, &end, 10);
-        }
-        if (cpu >= first && cpu <= last) {
-            return true;
-        }
-        cursor = *end == ',' ? end + 1 : end;
-        if (end == cursor && *cursor != ',') {
-            break;
-        }
-    }
-    return false;
-}
-
-// Intel's hybrid CPUs list their kinds of core here (the perf PMUs).
-const char* core_kind(u32 cpu)
-{
-    if (in_cpu_list("/sys/devices/cpu_core/cpus", cpu)) {
-        return "performance core";
-    }
-    if (in_cpu_list("/sys/devices/cpu_atom/cpus", cpu)) {
-        return "efficiency core";
-    }
-    return "one kind of core";
-}
-
-#endif
 
 // --- The cases ---------------------------------------------------------------------------
 
@@ -368,9 +253,7 @@ int main(int argc, char** argv)
     pin.add(cpu);
     const bool pinned = ge::os::this_thread::set_affinity(pin).has_value();
 
-    char brand[49];
-    cpu_name(brand);
-    std::printf("Fiber switch, backend %s, %s\n", ge::os::fiber_backend_name(), brand);
+    std::printf("Fiber switch, backend %s, %s\n", ge::os::fiber_backend_name(), ge::os::cpu_info().brand);
     std::printf("  %s CPU %u (%s)\n", pinned ? "pinned to" : "NOT pinned, asked for", cpu, core_kind(cpu));
     std::printf("  fibers keep their own MXCSR: %s\n", fibers_keep_their_own_mxcsr() ? "yes" : "no");
     print("equal flags", ping_pong(false));
