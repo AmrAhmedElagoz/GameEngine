@@ -27,6 +27,13 @@ Run by the ctest "build.binary_policy" for every configuration:
           libgcc_s.so.1) finds unwind tables through _dl_find_object, which takes no
           lock; a libgcc built without it falls back to dl_iterate_phdr, which takes
           the loader lock and would make the crash capture unsafe in a signal handler
+  D10     -fno-math-errno: ge_probe_sqrt in ge_codegen_probe (tests/build/
+          codegen_probe.cpp) is a sqrtsd and never calls or jumps to the library's
+          sqrt (not with GCC in Debug, which calls it at -O0 whatever the flag)
+  R11     frame pointers: ge_probe_non_leaf sets up %rbp; with Clang, so does the
+          leaf ge_probe_leaf (GCC builds no frame in a leaf that needs no stack)
+  D10     -ffp-contract=off: ge_probe_fma (a * b + c) has a multiply and an add and
+          no fused multiply-add instruction
 Standard library only (D18).
 """
 
@@ -142,6 +149,61 @@ def check_mimalloc_tls_readers(a):
                        f"{sorted(outside)[:5] or ''}")
 
 
+def disassemble(objdump, binary, symbol):
+    """The instructions of one function, from GNU objdump or llvm-objdump."""
+    flag = "--disassemble-symbols=" if "llvm" in pathlib.Path(objdump).name else "--disassemble="
+    lines, inside = [], False
+    for line in run([objdump, "-d", "--no-show-raw-insn", flag + symbol, binary]).splitlines():
+        if re.match(rf"^[0-9a-f]+ <{re.escape(symbol)}>:", line):
+            inside = True
+        elif inside:
+            if not line.strip() or re.match(r"^[0-9a-f]+ <", line):
+                break
+            lines.append(line.strip())
+    return lines
+
+
+# Both disassemblers: GNU "push   %rbp" / "mov    %rsp,%rbp", llvm "pushq %rbp" /
+# "movq %rsp, %rbp".
+FRAME_PUSH = re.compile(r"\bpushq?\s+%rbp\b")
+FRAME_SET = re.compile(r"\bmovq?\s+%rsp,\s*%rbp\b")
+
+
+def check_codegen_probe(a):
+    gcc_debug = not a.clang and a.config == "Debug"
+    body = disassemble(a.objdump, a.codegen_probe, "ge_probe_sqrt")
+    check(bool(body), "D10: ge_probe_sqrt found in ge_codegen_probe")
+    if body and not gcc_debug:
+        sqrt = [l for l in body if re.search(r"\bv?sqrtsd\b", l)]
+        # A call or any jump to the library's sqrt (sqrt@plt, __sqrt, ...): with
+        # math-errno on, Clang keeps the sqrtsd and tail-jumps to the library for
+        # negative inputs (jb sqrt@plt). Other calls are allowed (TSan's
+        # __tsan_func_entry and __tsan_func_exit).
+        calls = [l for l in body if re.search(r"\b(call|j[a-z]+)\s", l)
+                 and re.search(r"<(?!ge_probe_sqrt[+>])[^>]*sqrt", l)]
+        check(bool(sqrt) and not calls,
+              f"D10: -fno-math-errno: std::sqrt is a sqrtsd, never the library's sqrt {calls or ''}")
+        if not sqrt or calls:
+            print("\n".join("    " + l for l in body))
+    body = disassemble(a.objdump, a.codegen_probe, "ge_probe_fma")
+    check(bool(body), "D10: ge_probe_fma found in ge_codegen_probe")
+    if body:
+        fused = [l for l in body if re.search(r"\bv?f(n)?m(add|sub)", l)]
+        separate = any(re.search(r"\bv?mulsd\b", l) for l in body) and any(re.search(r"\bv?addsd\b", l) for l in body)
+        check(separate and not fused,
+              f"D10: -ffp-contract=off: a * b + c is a mulsd and an addsd, never fused {fused or ''}")
+        if not separate or fused:
+            print("\n".join("    " + l for l in body))
+    for symbol, required in (("ge_probe_non_leaf", True), ("ge_probe_leaf", bool(a.clang))):
+        body = disassemble(a.objdump, a.codegen_probe, symbol)
+        check(bool(body), f"R11: {symbol} found in ge_codegen_probe")
+        if body and required:
+            framed = any(FRAME_PUSH.search(l) for l in body) and any(FRAME_SET.search(l) for l in body)
+            check(framed, f"R11: {symbol} sets up a frame pointer (push %rbp; mov %rsp,%rbp)")
+            if not framed:
+                print("\n".join("    " + l for l in body))
+
+
 def archive_members(path):
     """Yield (name, bytes) for each member of a System V / GNU ar archive."""
     data = pathlib.Path(path).read_bytes()
@@ -181,6 +243,7 @@ def main():
     ap.add_argument("--cpptrace-binary", default="", help="an executable that links cpptrace")
     ap.add_argument("--unwinder-binary", default="", help="an executable that links ge_os's stack walk")
     ap.add_argument("--unwinder-lib", default="", help="libge_os.a, or libge_os.so in the shared build")
+    ap.add_argument("--codegen-probe", required=True, help="ge_codegen_probe (tests/build/codegen_probe.cpp)")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -308,6 +371,8 @@ def main():
                 imports = run([a.readelf, "--dyn-syms", "-W", found.group(1)])
                 check("_dl_find_object" in imports,
                       f"F5.14: {found.group(1)} finds unwind tables with _dl_find_object")
+
+    check_codegen_probe(a)
 
     if failures:
         print(f"{len(failures)} check(s) failed")

@@ -168,7 +168,21 @@ elseif(NOT GE_SDE_EXECUTABLE AND NOT CMAKE_CROSSCOMPILING)
     message(STATUS "GE: Intel SDE not found, the D10 CPU-check tests are skipped (set GE_SDE_DIR)")
 endif()
 
-# --- Linux binary policy (D2, D10, D12, D21, D22, R14, R24, F5.14) --------------------------------
+# --- F0.2 codegen probe: -fno-math-errno, FMA contraction, frame pointers (D10, R11)
+# A program built with the engine's directory-scope flags. Every build runs it: with
+# -fno-math-errno, std::sqrt(-1) leaves errno alone, and with -ffp-contract=off,
+# a * b + c rounds the product (controls check that the C library's sqrt sets errno
+# and that std::fma gives a different result). On Linux, build.binary_policy also
+# disassembles its probe functions (sqrtsd without a library call, no fused
+# multiply-add, frame pointers). See codegen_probe.cpp.
+add_executable(ge_codegen_probe codegen_probe.cpp)
+target_link_libraries(ge_codegen_probe PRIVATE ge::base ge::build_settings)
+_ge_link_runtime(ge_codegen_probe)
+set_target_properties(ge_codegen_probe PROPERTIES FOLDER "tests/build")
+add_test(NAME build.codegen_probe COMMAND ge_codegen_probe)
+set_tests_properties(build.codegen_probe PROPERTIES LABELS "build")
+
+# --- Linux binary policy (D2, D10, D12, D21, D22, R11, R14, R24, F5.14) ---------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(static_libstdcxx 1)
@@ -210,6 +224,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --static-libstdcxx ${static_libstdcxx}
             --clang ${clang}
             --nm ${nm_tool}
+            --codegen-probe $<TARGET_FILE:ge_codegen_probe>
             ${mimalloc_args}
             ${cpptrace_args}
             ${unwinder_args})

@@ -45,9 +45,13 @@ struct MemoryCounters;  // a counter slot (F2.2, src/memory/MemoryCounters.h)
 struct FrameArenaHot;   // a thread's frame arena (F2.4, ge/base/detail/FrameArena.h)
 }  // namespace detail
 
-// Log context of the code running on a fiber (F1.4 extends it).
+// Log context of the code running on a fiber (F1.4).
 struct LogContext {
-    const char* prefix = nullptr;
+    const char* prefix = nullptr;  // LogPrefixScope's text, or none
+    // The order stamp of the last message logged with this context. The next one
+    // is stamped later, so a job's messages stay in order when it moves to
+    // another thread, whatever the clock's resolution (src/log/Log.cpp).
+    u64 last_stamp = 0;
 };
 
 struct FiberContext {

@@ -1,5 +1,5 @@
 // F2.2: what memory-tag counting costs on the heap path; F2.3: operator new; F2.4: the
-// frame allocator.
+// frame allocator; F2.5: the stack allocator.
 //
 //   raw       mi_malloc(64) + mi_free: the backend alone (static builds with
 //             mimalloc only; the shared build hides mimalloc inside ge_base)
@@ -13,6 +13,9 @@
 //   frame     FrameAlloc allocate(64) on an engine thread, a new frame every 512
 //             blocks (32 KB, inside one chunk): the inline path, plus the slow path
 //             once per frame. Plan 2.1's budget: 2 ns
+//   stack     StackArena allocate(64) inside a StackScope, 512 blocks per scope (32 KB,
+//             inside one chunk): the inline path, plus a push and a pop per 512.
+//             Plan 2.1's budget (linear allocation, inline path): 2 ns
 //
 // F2.3's budget (general allocate + free of 64 B, at most 10 % slower than raw
 // mimalloc) is checked against "raw". Tracy memory events stay off. Each number
@@ -29,6 +32,7 @@
 #include "ge/base/Allocator.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
+#include "ge/base/StackAlloc.h"
 #include "ge/base/ThreadHooks.h"
 
 #if GE_BENCH_RAW_MIMALLOC
@@ -101,6 +105,20 @@ double frame_loop()
     return ns_since(start);
 }
 
+double stack_loop()
+{
+    constexpr int kPerScope = 512;
+    static ge::StackArena arena(ge::MemoryTag::core);
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; i += kPerScope) {
+        const ge::StackScope scope(arena);
+        for (int j = 0; j < kPerScope; ++j) {
+            g_sink = arena.allocate(kSize, 16);
+        }
+    }
+    return ns_since(start);
+}
+
 template <class Loop>
 double measure(const char* name, Loop loop, double raw)
 {
@@ -138,6 +156,7 @@ int main(int argc, char**)
     measure("slot", heap_loop, raw);
     measure("new", new_loop, raw);
     measure("frame", frame_loop, 0);
+    measure("stack", stack_loop, 0);
     ge::on_thread_exit();
 
     std::thread foreign([raw] { measure("bucket", heap_loop, raw); });  // null context

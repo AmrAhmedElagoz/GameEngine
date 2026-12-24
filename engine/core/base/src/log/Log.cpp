@@ -8,14 +8,32 @@
 // a padding entry (or leaves it, if not even a header fits) and starts at 0.
 // write_pos and read_pos count bytes and only grow; offset = pos % capacity.
 //
-// Order. A producer takes its sequence number just before it publishes the
-// entry. A pass of the writer first reads limit = g_sequence (acquire), then
-// each ring's write_pos, and writes only entries below the limit, merged by
-// sequence number. If a job logs A on one thread and, after moving, B on
-// another, A was published before B's number was taken; a pass that sees B
-// (B < limit) synchronized with that fetch_add, so it also sees A. So a job's
-// messages never come out of order. Entries at or above the limit wait for the
-// next pass.
+// Order. Each entry carries a stamp: the steady clock (CLOCK_MONOTONIC, QPC),
+// read by the producer just before it publishes the entry, after an LFENCE (no
+// earlier instruction is still running), and raised above the stamp of the
+// previous message logged with the same per-fiber context. A pass of the
+// writer first reads the clock (limit), then an LFENCE, then each ring's
+// write_pos, and writes only entries stamped below the limit, merged by stamp
+// (equal stamps: in ring order). There is no shared counter, so threads that
+// log at once share no cache line (a fetch_add on one cost 184 ns per message
+// at 16 threads; base/KT.md, 2026-12-24).
+//
+// Why a job's messages never come out of order. A job logs A, then (on this or
+// another thread, after wait()) B, with the same context. (1) stamp_A <
+// stamp_B: B's stamp is raised above A's through the context, whatever the
+// clock's resolution. (2) A pass that writes B also sees A: B is written only
+// if stamp_B < limit. stamp_B is at least the clock value B read, so B read
+// the clock before the writer did (the clock is monotonic across CPUs). B's
+// LFENCE ran only after every earlier load had completed, including the one
+// that handed the job over, so A's write_pos store was already visible then.
+// The writer's LFENCE keeps its ring loads after its clock read, so it sees A.
+// (3) Each ring is read in order, so per-thread order holds too.
+//
+// What this does not promise: two threads with their own contexts, one
+// signalling the other between their messages, come out in either order when
+// both stamps fall in the same clock tick (1 ns on bare-metal Linux, 100 ns on
+// Windows and under Hyper-V). Entries at or above the limit wait for the next
+// pass.
 //
 // Lock order: g_registry_mutex before g_sink_mutex; never the other way.
 
@@ -28,6 +46,8 @@
 #include <mutex>
 #include <new>
 #include <thread>
+
+#include <emmintrin.h>  // _mm_lfence (SSE2: every x86-64 CPU)
 
 #include <fmt/format.h>
 
@@ -62,8 +82,7 @@ constexpr char kCutMark[] = " [cut]";
 constexpr usize kCutMarkLength = sizeof(kCutMark) - 1;
 
 struct EntryHeader {
-    u64 sequence;
-    u64 time_ns;  // steady clock, absolute
+    u64 stamp;  // the order key and the time: steady clock, ns, absolute
     const LogCategory* category;
     const detail::LogSite* site;
     u32 size;         // the whole entry, header included, a multiple of 8
@@ -99,7 +118,6 @@ constinit std::atomic<bool> g_console_colors{false};
 
 LogWaitHooks g_wait_hooks;  // set while no writer runs
 
-constinit std::atomic<u64> g_sequence{0};
 constinit std::atomic<bool> g_writer_running{false};
 constinit std::atomic<bool> g_stop_requested{false};
 constinit std::atomic<u32> g_writer_wake{0};  // bumped to wake the writer
@@ -134,6 +152,32 @@ u64 since_start(u64 time) noexcept
 {
     const u64 start = start_ns();
     return time > start ? time - start : 0;
+}
+
+// A producer's stamp for an entry it is about to publish (see Order above):
+// the clock, read only after every earlier instruction has completed, and
+// later than the previous message logged with this context.
+u64 publish_stamp(FiberContext* context) noexcept
+{
+    GE_COMPILER_BARRIER();
+    _mm_lfence();
+    u64 stamp = now_ns();
+    if (context != nullptr) {
+        if (stamp <= context->log.last_stamp) {
+            stamp = context->log.last_stamp + 1;
+        }
+        context->log.last_stamp = stamp;
+    }
+    return stamp;
+}
+
+// The writer's limit for one pass: the clock, read before any ring.
+u64 writer_limit() noexcept
+{
+    const u64 limit = now_ns();
+    _mm_lfence();
+    GE_COMPILER_BARRIER();
+    return limit;
 }
 
 // --- Waiting --------------------------------------------------------------------------
@@ -350,21 +394,21 @@ bool reserve(LogRing& ring, Reservation& reservation) noexcept
         }
     }
     if (padding != 0 && tail >= sizeof(EntryHeader)) {
-        ::new (ring.data + offset) EntryHeader{0, 0, nullptr, nullptr, static_cast<u32>(tail), kPadding};
+        ::new (ring.data + offset) EntryHeader{0, nullptr, nullptr, static_cast<u32>(tail), kPadding};
     }
     reservation = {write, write + padding};
     return true;
 }
 
 void write_to_ring(LogRing& ring, const Reservation& reservation, const LogCategory& category,
-                   const detail::LogSite& site, u64 time, fmt::string_view format, fmt::format_args args) noexcept
+                   const detail::LogSite& site, fmt::string_view format, fmt::format_args args) noexcept
 {
     const usize offset = reservation.position % kRingCapacity;
     char* text = reinterpret_cast<char*>(ring.data + offset + sizeof(EntryHeader));
     const usize length = format_text(text, format, args);
     const u32 size = static_cast<u32>(align_up(sizeof(EntryHeader) + length + 1, usize{8}));
-    const u64 sequence = g_sequence.fetch_add(1, std::memory_order_acq_rel);
-    ::new (ring.data + offset) EntryHeader{sequence, time, &category, &site, size, static_cast<u32>(length)};
+    const u64 stamp = publish_stamp(current_fiber_context());
+    ::new (ring.data + offset) EntryHeader{stamp, &category, &site, size, static_cast<u32>(length)};
     const u64 end = reservation.position + size;
     ring.write_pos.store(end, std::memory_order_release);
 
@@ -376,20 +420,14 @@ void write_to_ring(LogRing& ring, const Reservation& reservation, const LogCateg
     }
 }
 
-void write_direct(const LogCategory& category, const detail::LogSite& site, u64 time, fmt::string_view format,
+void write_direct(const LogCategory& category, const detail::LogSite& site, fmt::string_view format,
                   fmt::format_args args) noexcept
 {
+    const u64 time = now_ns();
     char text[kMaxText + 1];
     const usize length = format_text(text, format, args);
-    const LogRecord record{g_sequence.fetch_add(1, std::memory_order_acq_rel),
-                           since_start(time),
-                           site.level,
-                           category.name(),
-                           site.file,
-                           site.line,
-                           current_thread_name(),
-                           text,
-                           length};
+    const LogRecord record{time,      since_start(time),     site.level, category.name(), site.file,
+                           site.line, current_thread_name(), text,       length};
     if (t_in_sink) {
         write_stderr(record);
         return;
@@ -436,8 +474,8 @@ void publish(Cursor& cursor) noexcept
 void emit_entry(const Cursor& cursor, const EntryHeader& header) noexcept
 {
     const char* name = cursor.ring->thread_name[0] != '\0' ? cursor.ring->thread_name : "-";
-    const LogRecord record{header.sequence,
-                           since_start(header.time_ns),
+    const LogRecord record{header.stamp,
+                           since_start(header.stamp),
                            header.site->level,
                            header.category->name(),
                            header.site->file,
@@ -448,8 +486,9 @@ void emit_entry(const Cursor& cursor, const EntryHeader& header) noexcept
     emit_record(record);
 }
 
-// Writes the cursors' entries below limit to the sinks, merged by sequence
-// number, and frees their space as it goes. Returns how many it wrote.
+// Writes the cursors' entries stamped below limit to the sinks, merged by stamp
+// (equal stamps in cursor order), and frees their space as it goes. Returns how
+// many it wrote.
 usize drain(Cursor* cursors, usize count, u64 limit) noexcept
 {
     usize written = 0;
@@ -465,7 +504,7 @@ usize drain(Cursor* cursors, usize count, u64 limit) noexcept
                 continue;
             }
             const EntryHeader* header = header_at(*cursor.ring, cursor.read % kRingCapacity);
-            if (header->sequence < limit && (best == nullptr || header->sequence < best_header->sequence)) {
+            if (header->stamp < limit && (best == nullptr || header->stamp < best_header->stamp)) {
                 best = &cursor;
                 best_header = header;
             }
@@ -522,7 +561,7 @@ void free_retired_rings() noexcept
 // One pass of the writer over every ring. Returns whether it wrote anything.
 bool drain_pass() noexcept
 {
-    const u64 limit = g_sequence.load(std::memory_order_acquire);
+    const u64 limit = writer_limit();
     Cursor cursors[kMaxRings + 1];
     usize count = 0;
     cursors[count++] = cursor_for(g_shared_ring);
@@ -750,9 +789,8 @@ namespace detail {
 void log_message(const LogCategory& category, const LogSite& site, fmt::string_view format,
                  fmt::format_args args) noexcept
 {
-    const u64 time = now_ns();
     if (t_in_sink || t_is_writer || !g_writer_running.load(std::memory_order_acquire)) {
-        write_direct(category, site, time, format, args);
+        write_direct(category, site, format, args);
     } else {
         LogRing* ring = t_ring;
         std::unique_lock<std::mutex> shared_lock;
@@ -762,12 +800,12 @@ void log_message(const LogCategory& category, const LogSite& site, fmt::string_v
         }
         Reservation reservation{};
         if (reserve(*ring, reservation)) {
-            write_to_ring(*ring, reservation, category, site, time, format, args);
+            write_to_ring(*ring, reservation, category, site, format, args);
         } else {
             if (shared_lock.owns_lock()) {
                 shared_lock.unlock();
             }
-            write_direct(category, site, time, format, args);
+            write_direct(category, site, format, args);
         }
     }
     if (site.level == LogLevel::fatal) {
@@ -823,15 +861,8 @@ void log_thread_exit() noexcept
 
 void log_write_report(LogLevel level, const char* text, usize length) noexcept
 {
-    const LogRecord record{g_sequence.fetch_add(1, std::memory_order_acq_rel),
-                           since_start(now_ns()),
-                           level,
-                           "assert",
-                           "",
-                           0,
-                           current_thread_name(),
-                           text,
-                           length};
+    const u64 time = now_ns();
+    const LogRecord record{time, since_start(time), level, "assert", "", 0, current_thread_name(), text, length};
     if (t_in_sink || t_draining) {
         std::fwrite(text, 1, length, stderr);  // this thread holds the sinks
         std::fflush(stderr);

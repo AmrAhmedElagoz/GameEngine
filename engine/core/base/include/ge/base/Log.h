@@ -23,8 +23,14 @@
 // is cut, ending with " [cut]". If a thread logs faster than the writer drains
 // and its ring fills, the thread waits: no message is dropped.
 //
-// Order. Every message gets a sequence number. The writer merges the rings by
-// it, so a job's messages stay in order when the job moves to another thread.
+// Order. Every message is stamped with the steady clock when it is published,
+// and the writer merges the rings by stamp: a thread's messages stay in order,
+// and so do a job's when it moves to another thread (the stamp is kept in the
+// per-fiber context, F1.6). Messages from different threads come out in time
+// order, except that two stamped within one clock tick of each other (1 ns on
+// bare-metal Linux, 100 ns on Windows and under Hyper-V) may come out in either
+// order, even if one thread signalled the other in between. There is no shared
+// counter, so threads that log at once do not slow each other down.
 //
 // Threads. Engine threads get a ring from the thread start hook (ThreadHooks.h).
 // Other threads (SDL's, a library's, or an engine thread before its start hook)
@@ -89,8 +95,8 @@ private:
 
 // One message, as a sink sees it. Pointers are valid only during the call.
 struct LogRecord {
-    u64 sequence;  // order of the messages, across threads
-    u64 time_ns;   // since logging started
+    u64 sequence;  // the order key: the steady-clock stamp in ns (not unique across threads)
+    u64 time_ns;   // since logging started (the same stamp)
     LogLevel level;
     const char* category;     // category name
     const char* file;         // where it was logged ("" for an assert report)
