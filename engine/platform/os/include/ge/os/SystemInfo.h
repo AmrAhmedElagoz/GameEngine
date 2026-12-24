@@ -50,6 +50,7 @@ enum class CpuFeature : u8 {
     gfni,        // Galois field instructions
     avx_vnni,    // dot products on 256-bit vectors (Alder Lake and later)
     avx512f,
+    avx512cd,  // conflict detection: part of x86-64-v4, which a compiler may emit
     avx512dq,
     avx512bw,
     avx512vl,

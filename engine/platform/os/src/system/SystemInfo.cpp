@@ -53,8 +53,8 @@ u64 enabled_state() noexcept
 }
 
 constexpr const char* kFeatureNames[] = {
-    "aes",     "pclmulqdq", "sha",      "rdrand",   "rdseed",     "vaes",    "vpclmulqdq", "gfni",          "avx_vnni",
-    "avx512f", "avx512dq",  "avx512bw", "avx512vl", "avx512vnni", "waitpkg", "mwaitx",     "invariant_tsc",
+    "aes",     "pclmulqdq", "sha",      "rdrand",   "rdseed",   "vaes",       "vpclmulqdq", "gfni",   "avx_vnni",
+    "avx512f", "avx512cd",  "avx512dq", "avx512bw", "avx512vl", "avx512vnni", "waitpkg",    "mwaitx", "invariant_tsc",
 };
 static_assert(sizeof(kFeatureNames) / sizeof(kFeatureNames[0]) == static_cast<usize>(CpuFeature::count),
               "one name per CpuFeature, in order");
@@ -79,6 +79,7 @@ constexpr FeatureBit kFeatureBits[] = {
     {CpuFeature::gfni, 7, 0, kEcx, 8},
     {CpuFeature::avx_vnni, 7, 1, kEax, 4},
     {CpuFeature::avx512f, 7, 0, kEbx, 16},
+    {CpuFeature::avx512cd, 7, 0, kEbx, 28},
     {CpuFeature::avx512dq, 7, 0, kEbx, 17},
     {CpuFeature::avx512bw, 7, 0, kEbx, 30},
     {CpuFeature::avx512vl, 7, 0, kEbx, 31},
@@ -92,6 +93,7 @@ bool is_avx512(CpuFeature feature) noexcept
 {
     switch (feature) {
     case CpuFeature::avx512f:
+    case CpuFeature::avx512cd:
     case CpuFeature::avx512dq:
     case CpuFeature::avx512bw:
     case CpuFeature::avx512vl:

@@ -157,6 +157,7 @@ TEST_CASE("cpu_info: the features are what the OS reports")
         {CpuFeature::gfni, "gfni", false},
         {CpuFeature::avx_vnni, "avx_vnni", true},
         {CpuFeature::avx512f, "avx512f", false},
+        {CpuFeature::avx512cd, "avx512cd", false},
         {CpuFeature::avx512dq, "avx512dq", false},
         {CpuFeature::avx512bw, "avx512bw", false},
         {CpuFeature::avx512vl, "avx512vl", false},
