@@ -138,3 +138,16 @@
 #if !defined(GE_ASAN)
 #    define GE_ASAN 0
 #endif
+
+// GE_COMPILER_BARRIER(): the compiler may not move memory accesses across it, keep
+// values in registers across it, or drop a store before it. No instruction. For
+// stores that code it cannot see reads: replaceable operator new is treated as a
+// builtin that touches no memory the program can see, so a tag scope's store around a
+// single new expression would be removed (F2.3).
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+#    define GE_COMPILER_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+extern "C" void _ReadWriteBarrier(void);
+#    pragma intrinsic(_ReadWriteBarrier)
+#    define GE_COMPILER_BARRIER() _ReadWriteBarrier()
+#endif

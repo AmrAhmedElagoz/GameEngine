@@ -46,6 +46,16 @@
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
 
+// D21: detailed memory tracking only in Debug and Development. There operator new
+// stores a 16-byte header with the block's tag and size, so it is counted per tag
+// (F2.3); Profile and Shipping store nothing and count it under MemoryTag::unknown.
+// F2.8's debug features follow the same switch.
+#if defined(GE_BUILD_DEBUG) || defined(GE_BUILD_DEVELOPMENT)
+#    define GE_MEMORY_DETAIL 1
+#else
+#    define GE_MEMORY_DETAIL 0
+#endif
+
 namespace ge {
 
 enum class MemoryTag : u16 {
@@ -82,11 +92,16 @@ public:
             m_previous = m_context->memory_tag;
             m_context->memory_tag = static_cast<MemoryTagId>(tag);
             m_tag = static_cast<MemoryTagId>(tag);  // for the assert; a dead store without asserts
+            // operator new reads the tag (F2.3), but the compiler treats it as touching
+            // no visible memory: without the barriers it could drop this store and the
+            // restore around a lone new expression, or move the new outside the scope.
+            GE_COMPILER_BARRIER();
         }
     }
     GE_FORCEINLINE ~MemoryTagScope()
     {
         if (m_context != nullptr) {
+            GE_COMPILER_BARRIER();
             GE_ASSERT(m_context->memory_tag == m_tag, "memory tag scopes ended out of order");
             m_context->memory_tag = m_previous;
         }

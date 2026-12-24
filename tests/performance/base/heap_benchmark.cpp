@@ -1,4 +1,5 @@
-// F2.2: what memory-tag counting costs on the heap path; F2.4: the frame allocator.
+// F2.2: what memory-tag counting costs on the heap path; F2.3: operator new; F2.4: the
+// frame allocator.
 //
 //   raw       mi_malloc(64) + mi_free: the backend alone (static builds with
 //             mimalloc only; the shared build hides mimalloc inside ge_base)
@@ -6,6 +7,9 @@
 //             counting every engine thread pays (a load and a store per counter)
 //   bucket    the same on a thread without a context: atomic adds into the
 //             shared bucket
+//   new       ::operator new(64) + ::operator delete on an engine thread: Debug and
+//             Development store a tag-and-size header, Profile and Shipping count
+//             by mimalloc's usable size (F2.3)
 //   frame     FrameAlloc allocate(64) on an engine thread, a new frame every 512
 //             blocks (32 KB, inside one chunk): the inline path, plus the slow path
 //             once per frame. Plan 2.1's budget: 2 ns
@@ -72,6 +76,17 @@ double heap_loop()
     return ns_since(start);
 }
 
+double new_loop()
+{
+    const Clock::time_point start = Clock::now();
+    for (int i = 0; i < kCalls; ++i) {
+        void* block = ::operator new(kSize);
+        g_sink = block;
+        ::operator delete(block);
+    }
+    return ns_since(start);
+}
+
 double frame_loop()
 {
     constexpr int kPerFrame = 512;
@@ -121,6 +136,7 @@ int main(int argc, char**)
     std::printf("raw     (not in this build)\n");
 #endif
     measure("slot", heap_loop, raw);
+    measure("new", new_loop, raw);
     measure("frame", frame_loop, 0);
     ge::on_thread_exit();
 
