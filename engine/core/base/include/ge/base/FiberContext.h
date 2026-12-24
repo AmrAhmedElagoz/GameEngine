@@ -3,8 +3,8 @@
 // Per-fiber context (F1.6; D11, R4, R15).
 //
 // Every fiber (and every engine thread that is not running one) has a small
-// context: the memory-tag scope and counter slot (F2.2), the scratch-allocator
-// slot and the log context (F1.4). One thread-local pointer says which context the code running
+// context: the memory-tag scope and counter slot (F2.2), the frame arena (F2.4), the
+// scratch-allocator slot and the log context (F1.4). One thread-local pointer says which context the code running
 // on this thread belongs to; the job scheduler sets it on every switch (F6.8).
 //
 // Rules (also in base's KT.md):
@@ -42,11 +42,16 @@ inline constexpr MemoryTagId kMemoryTagUnknown = 0;
 
 namespace detail {
 struct MemoryCounters;  // a counter slot (F2.2, src/memory/MemoryCounters.h)
-}
+struct FrameArenaHot;   // a thread's frame arena (F2.4, ge/base/detail/FrameArena.h)
+}  // namespace detail
 
-// Log context of the code running on a fiber (F1.4 extends it).
+// Log context of the code running on a fiber (F1.4).
 struct LogContext {
-    const char* prefix = nullptr;
+    const char* prefix = nullptr;  // LogPrefixScope's text, or none
+    // The order stamp of the last message logged with this context. The next one
+    // is stamped later, so a job's messages stay in order when it moves to
+    // another thread, whatever the clock's resolution (src/log/Log.cpp).
+    u64 last_stamp = 0;
 };
 
 struct FiberContext {
@@ -57,6 +62,13 @@ struct FiberContext {
     // This context's memory counters (F2.2): set by attach_memory_counters(), null
     // without a slot (allocations then count into the shared atomic bucket).
     detail::MemoryCounters* memory_counters = nullptr;
+
+    // The frame arena FrameAlloc allocates from (F2.4): the running thread's. A
+    // thread's own context gets its thread's in on_thread_start(); the job scheduler
+    // points a fiber's context at the arena of the worker it runs on, on every switch
+    // (F6.8), so a job that moved allocates from its new thread's arena. Null: no
+    // frame allocation here (fatal).
+    detail::FrameArenaHot* frame_arena = nullptr;
 
     void* scratch_allocator = nullptr;  // F2: this fiber's scratch allocator, or none
     LogContext log;

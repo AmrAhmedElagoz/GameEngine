@@ -13,6 +13,7 @@ static_assert(GE_COMPILER_CLANG + GE_COMPILER_GCC + GE_COMPILER_MSVC == 1);
 static_assert(!GE_COMPILER_CLANG_CL || GE_COMPILER_CLANG);
 static_assert(GE_ARCH_X64 == 1);
 static_assert(GE_CACHE_LINE == 64);
+static_assert(GE_FALSE_SHARING_SIZE == 128 && GE_FALSE_SHARING_SIZE % GE_CACHE_LINE == 0);
 
 // Types.
 static_assert(sizeof(ge::u8) == 1 && sizeof(ge::u16) == 2 && sizeof(ge::u32) == 4 && sizeof(ge::u64) == 8);
@@ -38,6 +39,14 @@ struct alignas(GE_CACHE_LINE) PerThreadCounter {
 };
 }  // namespace
 static_assert(alignof(PerThreadCounter) == 64 && sizeof(PerThreadCounter) == 64);
+
+// False-sharing separation: one line pair per writer.
+namespace {
+struct alignas(GE_FALSE_SHARING_SIZE) PerThreadSlot {
+    ge::u64 value;
+};
+}  // namespace
+static_assert(alignof(PerThreadSlot) == 128 && sizeof(PerThreadSlot) == 128);
 
 // NonCopyable: movable, not copyable, no size. NonMovable: neither.
 namespace {

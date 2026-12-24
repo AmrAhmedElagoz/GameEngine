@@ -62,18 +62,22 @@ set(ge_c_cxx "$<COMPILE_LANGUAGE:C,CXX>")
 # baseline x86-64 instead: they must run on any x86-64 CPU. A target property,
 # not a later flag on the same command line, so it works on every compiler (MSVC
 # cannot lower /arch for one file without a D9025 warning).
+# -fno-math-errno (Clang, GCC, clang-cl): math functions never set errno, so sqrt
+# is one instruction with no errno branch, and loops that call it vectorize. It
+# changes no result (D26); nothing reads errno after a math call. The MSVC
+# compatibility build has no such switch.
 set(ge_v3_code "$<AND:${ge_c_cxx},$<NOT:$<BOOL:$<TARGET_PROPERTY:GE_CPU_BASELINE_CODE>>>>")
 set(ge_baseline_code "$<AND:${ge_c_cxx},$<BOOL:$<TARGET_PROPERTY:GE_CPU_BASELINE_CODE>>>")
 if(GE_COMPILER_GNU_LIKE)
     add_compile_options(
         "$<${ge_v3_code}:-march=x86-64-${GE_CPU_BASELINE}>"
         "$<${ge_baseline_code}:-march=x86-64>"
-        "$<${ge_c_cxx}:-ffp-contract=off>")
+        "$<${ge_c_cxx}:-ffp-contract=off;-fno-math-errno>")
 elseif(GE_COMPILER_CLANG_CL)
     add_compile_options(
         "$<${ge_v3_code}:/clang:-march=x86-64-${GE_CPU_BASELINE}>"
         "$<${ge_baseline_code}:/clang:-march=x86-64>"
-        "$<${ge_c_cxx}:/clang:-ffp-contract=off>")
+        "$<${ge_c_cxx}:/clang:-ffp-contract=off;/clang:-fno-math-errno>")
 else()  # MSVC compatibility build; its default /arch is the SSE2 baseline
     if(GE_CPU_BASELINE STREQUAL "v3")
         add_compile_options("$<${ge_v3_code}:/arch:AVX2>")
@@ -82,8 +86,13 @@ else()  # MSVC compatibility build; its default /arch is the SSE2 baseline
 endif()
 
 # R11: frame pointers in every configuration, Shipping included, so Profile has
-# Shipping's codegen and stack sampling and crash unwinding stay reliable.
-# Windows x64 unwinds from .pdata and needs no flag.
+# Shipping's codegen and sampling profilers can walk stacks by frame pointer. Crash
+# and assert traces don't use them (DWARF tables on Linux, .pdata on Windows).
+# Leaf functions keep theirs too: in a leaf without one, a sample loses the leaf's
+# caller. Measured in Shipping (cmake/KT.md, 2026-12-24): 0.18 % more code, no
+# speed difference. Clang 22 already keeps leaf frame pointers with
+# -fno-omit-frame-pointer; the second flag says so. GCC builds no frame in a leaf
+# that needs no stack either way. Windows x64 unwinds from .pdata, no flag.
 if(GE_COMPILER_GNU_LIKE)
     add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
 endif()

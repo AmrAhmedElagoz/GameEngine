@@ -1,5 +1,5 @@
 // F1.5 profiling markers: no-ops before the profiler starts, Tracy started and
-// stopped with markers on several threads, memory events from the engine heap,
+// stopped with markers on several threads, no restart after the stop, memory events from the engine heap,
 // nothing at all when profiling is compiled out.
 //
 // No Tracy viewer connects here, so the zones Tracy is asked for are not
@@ -148,6 +148,9 @@ TEST_CASE("the profiler starts once, takes markers from several threads, and sto
 
     ge::set_profiler_memory_events(false);
     ge::profiler_stop();
+    CHECK_FALSE(ge::profiler_running());
+    // Tracy runs once per process: no restart after a stop (with a warning in the log).
+    CHECK_FALSE(ge::profiler_start());
     CHECK_FALSE(ge::profiler_running());
     // After the stop Tracy's state is freed: markers must not reach it.
     ge::set_profiler_memory_events(true);

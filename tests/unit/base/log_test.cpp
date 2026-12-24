@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "ge/base/Assert.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/Log.h"
+#include "ge/base/LogWriter.h"
 #include "ge/base/ThreadHooks.h"
 #include "ge/test/DeathTest.h"
 
@@ -209,7 +211,7 @@ TEST_CASE("a prefix scope applies to the messages in its scope, on a thread with
     CHECK(records[2].text == "no context");
 }
 
-TEST_CASE("16 threads logging at once lose no lines, and each thread's lines stay in order")
+TEST_CASE("16 threads logging at once lose no lines, and each thread's lines stay in order and stamp order")
 {
     constexpr int kThreads = 16;
     constexpr int kLines = 5000;
@@ -239,9 +241,9 @@ TEST_CASE("16 threads logging at once lose no lines, and each thread's lines sta
     const std::vector<Captured> records = capture.records();
     REQUIRE(records.size() == std::size_t{kThreads} * kLines + kSharedLines);
     std::vector<int> next(kThreads + 1, 0);
-    std::vector<bool> seen_sequence(records.size() + 1000, false);
+    std::vector<ge::u64> last_stamp(kThreads + 1, 0);
     bool in_order = true;
-    bool unique = true;
+    bool stamps_rise = true;
     for (const Captured& record : records) {
         int t = -1;
         int i = -1;
@@ -251,35 +253,44 @@ TEST_CASE("16 threads logging at once lose no lines, and each thread's lines sta
         REQUIRE(std::from_chars(first.ptr + 1, end, i).ec == std::errc{});
         REQUIRE(t >= 0);
         REQUIRE(t <= kThreads);
-        in_order = in_order && i == next[static_cast<std::size_t>(t)];
-        ++next[static_cast<std::size_t>(t)];
-        if (record.sequence < seen_sequence.size()) {
-            unique = unique && !seen_sequence[record.sequence];
-            seen_sequence[record.sequence] = true;
-        }
+        const auto index = static_cast<std::size_t>(t);
+        in_order = in_order && i == next[index];
+        ++next[index];
+        // An engine thread's stamps rise strictly (its context raises each above
+        // the last); the shared ring's thread has no context, so they never fall.
+        stamps_rise = stamps_rise
+            && (t < kThreads ? record.sequence > last_stamp[index] : record.sequence >= last_stamp[index]);
+        last_stamp[index] = record.sequence;
         if (t < kThreads) {
             CHECK(record.thread == "t" + std::to_string(t));
         }
     }
     CHECK(in_order);
-    CHECK(unique);
+    CHECK(stamps_rise);
 }
 
 TEST_CASE("a job's messages stay in order when it moves between threads")
 {
-    // The job hops between two threads after every message, as a job does
-    // after wait(); each thread writes into its own ring.
-    constexpr int kHops = 4000;
+    // The job hops between two threads after every message, as a job does after
+    // wait(): its context moves with it (the scheduler sets the per-fiber pointer
+    // on every switch, F1.6), and each thread writes into its own ring. The job
+    // logs right after the hand-over, so consecutive messages are often stamped
+    // within one tick of a coarse clock; the context's stamp keeps them in order.
+    constexpr int kHops = 20000;
     Capture capture;
     {
         const Writer writer;
         std::atomic<int> turn{0};
-        auto hop = [&turn](int parity) {
+        ge::FiberContext job;
+        auto hop = [&turn, &job](int parity) {
+            ge::FiberContext* const own = ge::current_fiber_context();
             for (int k = parity; k < kHops; k += 2) {
                 while (turn.load(std::memory_order_acquire) != k) {
                     std::this_thread::yield();
                 }
+                ge::set_current_fiber_context(&job);
                 GE_LOG(test_log, info, "job {}", k);
+                ge::set_current_fiber_context(own);
                 turn.store(k + 1, std::memory_order_release);
             }
         };

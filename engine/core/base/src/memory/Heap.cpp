@@ -1,4 +1,5 @@
-// The engine heap behind HeapAlloc (F2.1; tag counting F2.2). See ge/base/Allocator.h.
+// The engine heap behind HeapAlloc (F2.1; tag counting F2.2), and the C-style heap for
+// libraries that free without a size (F2.3, for SDL). See ge/base/Allocator.h.
 //
 // mimalloc normally (D20). The system allocator in sanitizer builds
 // (GE_ALLOCATOR=system), so ASan and TSan see every allocation. Both count every
@@ -16,6 +17,8 @@
 
 #if GE_ALLOCATOR_MIMALLOC
 #    include <mimalloc.h>
+#elif !defined(_MSC_VER)
+#    include <malloc.h>  // malloc_usable_size (glibc; ASan and TSan intercept it)
 #endif
 
 namespace ge {
@@ -128,7 +131,114 @@ bool heap_try_grow(void*, usize, usize, MemoryTag) noexcept
 
 #endif
 
+// --- The C-style heap ----------------------------------------------------------------
+
+namespace {
+
+// The allocator's own malloc family, and the usable size it records for a block.
+#if GE_ALLOCATOR_MIMALLOC
+void* c_malloc(usize size) noexcept
+{
+    return mi_malloc(size);
+}
+void* c_calloc(usize size) noexcept
+{
+    return mi_calloc(1, size);
+}
+void* c_realloc(void* ptr, usize size) noexcept
+{
+    return mi_realloc(ptr, size);
+}
+void c_free(void* ptr) noexcept
+{
+    mi_free(ptr);
+}
+usize usable_size(void* ptr) noexcept
+{
+    return mi_usable_size(ptr);
+}
+#else
+void* c_malloc(usize size) noexcept
+{
+    return std::malloc(size);
+}
+void* c_calloc(usize size) noexcept
+{
+    return std::calloc(1, size);
+}
+void* c_realloc(void* ptr, usize size) noexcept
+{
+    return std::realloc(ptr, size);
+}
+void c_free(void* ptr) noexcept
+{
+    std::free(ptr);
+}
+usize usable_size(void* ptr) noexcept
+{
+#    if defined(_MSC_VER)
+    return _msize(ptr);
+#    else
+    return malloc_usable_size(ptr);
+#    endif
+}
+#endif
+
+}  // namespace
+
 }  // namespace detail
+
+void* heap_malloc(usize size, MemoryTag tag) noexcept
+{
+    size = size != 0 ? size : 1;
+    void* ptr = detail::c_malloc(size);
+    if (ptr == nullptr) [[unlikely]] {
+        detail::allocation_failed("heap_malloc", size, detail::kHeapAlignment);
+    }
+    detail::on_allocated(ptr, detail::usable_size(ptr), tag);
+    return ptr;
+}
+
+void* heap_calloc(usize count, usize size, MemoryTag tag) noexcept
+{
+    if (size != 0 && count > ~usize{0} / size) {
+        return nullptr;  // count * size overflows: no such block, as calloc
+    }
+    usize bytes = count * size;
+    bytes = bytes != 0 ? bytes : 1;
+    void* ptr = detail::c_calloc(bytes);
+    if (ptr == nullptr) [[unlikely]] {
+        detail::allocation_failed("heap_calloc", bytes, detail::kHeapAlignment);
+    }
+    detail::on_allocated(ptr, detail::usable_size(ptr), tag);
+    return ptr;
+}
+
+void* heap_realloc(void* ptr, usize size, MemoryTag tag) noexcept
+{
+    if (ptr == nullptr) {
+        return heap_malloc(size, tag);
+    }
+    size = size != 0 ? size : 1;
+    // Reported freed first: once realloc returns, another thread may get the old
+    // address. A failed realloc keeps the block, but out of memory stops the program.
+    detail::on_freeing(ptr, detail::usable_size(ptr), tag);
+    void* moved = detail::c_realloc(ptr, size);
+    if (moved == nullptr) [[unlikely]] {
+        detail::allocation_failed("heap_realloc", size, detail::kHeapAlignment);
+    }
+    detail::on_allocated(moved, detail::usable_size(moved), tag);
+    return moved;
+}
+
+void heap_free(void* ptr, MemoryTag tag) noexcept
+{
+    if (ptr == nullptr) {
+        return;
+    }
+    detail::on_freeing(ptr, detail::usable_size(ptr), tag);
+    detail::c_free(ptr);
+}
 
 namespace {
 constinit PolicyAllocator<HeapAlloc<>> g_default_allocator;

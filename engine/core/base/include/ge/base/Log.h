@@ -23,8 +23,14 @@
 // is cut, ending with " [cut]". If a thread logs faster than the writer drains
 // and its ring fills, the thread waits: no message is dropped.
 //
-// Order. Every message gets a sequence number. The writer merges the rings by
-// it, so a job's messages stay in order when the job moves to another thread.
+// Order. Every message is stamped with the steady clock when it is published,
+// and the writer merges the rings by stamp: a thread's messages stay in order,
+// and so do a job's when it moves to another thread (the stamp is kept in the
+// per-fiber context, F1.6). Messages from different threads come out in time
+// order, except that two stamped within one clock tick of each other (1 ns on
+// bare-metal Linux, 100 ns on Windows and under Hyper-V) may come out in either
+// order, even if one thread signalled the other in between. There is no shared
+// counter, so threads that log at once do not slow each other down.
 //
 // Threads. Engine threads get a ring from the thread start hook (ThreadHooks.h).
 // Other threads (SDL's, a library's, or an engine thread before its start hook)
@@ -37,8 +43,9 @@
 // threads.
 //
 // Sinks must not log: a message logged inside a sink goes to stderr directly.
-
-#include <atomic>
+//
+// The writer's controls (its wait hooks, run, stop) are in ge/base/LogWriter.h.
+// This header stays without <atomic>, for its front-end budget (plan 2.2).
 
 #include <fmt/base.h>
 
@@ -46,6 +53,7 @@
 #include "ge/base/FiberContext.h"
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
+#include "ge/base/detail/RelaxedAtomic.h"
 
 namespace ge {
 
@@ -70,28 +78,25 @@ public:
     LogCategory& operator=(const LogCategory&) = delete;
 
     [[nodiscard]] const char* name() const noexcept { return m_name; }
-    [[nodiscard]] LogLevel level() const noexcept
-    {
-        return static_cast<LogLevel>(m_level.load(std::memory_order_relaxed));
-    }
+    [[nodiscard]] LogLevel level() const noexcept { return static_cast<LogLevel>(detail::relaxed_load(m_level)); }
     // Any thread, any time; other threads see the change soon, not at once.
-    void set_level(LogLevel level) noexcept { m_level.store(static_cast<u8>(level), std::memory_order_relaxed); }
+    void set_level(LogLevel level) noexcept { detail::relaxed_store(m_level, static_cast<u8>(level)); }
 
     // The call-site check: one load and one compare.
     [[nodiscard]] GE_FORCEINLINE bool enabled(LogLevel level) const noexcept
     {
-        return static_cast<u8>(level) <= m_level.load(std::memory_order_relaxed);
+        return static_cast<u8>(level) <= detail::relaxed_load(m_level);
     }
 
 private:
     const char* m_name;
-    std::atomic<u8> m_level;
+    u8 m_level;  // atomic: read and written only through relaxed_load and relaxed_store
 };
 
 // One message, as a sink sees it. Pointers are valid only during the call.
 struct LogRecord {
-    u64 sequence;  // order of the messages, across threads
-    u64 time_ns;   // since logging started
+    u64 sequence;  // the order key: the steady-clock stamp in ns (not unique across threads)
+    u64 time_ns;   // since logging started (the same stamp)
     LogLevel level;
     const char* category;     // category name
     const char* file;         // where it was logged ("" for an assert report)
@@ -120,29 +125,9 @@ GE_BASE_API void remove_log_sink(const LogSink& sink) noexcept;
 GE_BASE_API void set_log_console_enabled(bool enabled) noexcept;
 GE_BASE_API void set_log_console_colors(bool enabled) noexcept;
 
-// How the writer and waiting threads sleep, installed by os before it starts
-// the writer (os::futex_wait_for and os::futex_wake_all fit). Null members keep
-// the defaults: a wait sleeps about a millisecond, a wake does nothing.
-struct LogWaitHooks {
-    // Sleeps while value equals expected, at most timeout_ns; may return early.
-    bool (*wait)(const std::atomic<u32>& value, u32 expected, u64 timeout_ns) noexcept = nullptr;
-    void (*wake_all)(const std::atomic<u32>& value) noexcept = nullptr;
-};
-GE_BASE_API void set_log_wait_hooks(const LogWaitHooks& hooks) noexcept;
-
-// The writer thread's body, for os: run it on an os::Thread (so the thread
-// start hook runs), after set_log_wait_hooks. It returns once stop_log_writer()
-// is called, after writing everything already logged.
-GE_BASE_API void run_log_writer() noexcept;
-// Asks the writer to finish; then join its thread. Call it after every other
-// engine thread has stopped logging (os::shutdown does): a message logged while
-// the writer stops can stay in its ring until that thread exits.
-GE_BASE_API void stop_log_writer() noexcept;
 // Waits until every message logged before the call has reached the sinks, then
 // flushes them.
 GE_BASE_API void flush_log() noexcept;
-// True from the start of run_log_writer() until it stops.
-[[nodiscard]] GE_BASE_API bool log_writer_running() noexcept;
 
 // Puts "[prefix] " in front of every message logged in this scope by the code
 // running on this fiber (or engine thread). Does nothing on a thread without a

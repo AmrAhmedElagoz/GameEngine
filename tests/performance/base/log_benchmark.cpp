@@ -3,9 +3,15 @@
 //   disabled   GE_LOG on a level the category filters out: budget 2 ns
 //   enabled    GE_LOG of a short message with two arguments, written into the
 //              thread's ring while the writer runs: budget 150 ns
+//   enabled xN the same on N threads at once (1 to 16), each into its own ring;
+//              the median and slowest thread's ns per message. Every message
+//              takes a number from one shared sequence counter, so this shows
+//              what that counter's cache line costs when many threads log.
 //
-// The enabled case logs in bursts smaller than a ring, then waits for the
-// writer outside the timing, so it measures the caller and never a full ring.
+// The enabled cases log in bursts smaller than a ring, then wait for the
+// writer outside the timing, so they measure the caller and never a full ring.
+// In the threaded case all threads start each burst together (a spinning
+// barrier), so the bursts overlap.
 // The writer thread uses os's futex waits, as os sets it up, and writes to a
 // sink that does nothing (console off). The number is the median of several
 // runs, best and worst next to it. Use Profile or Shipping.
@@ -14,10 +20,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "ge/base/Log.h"
+#include "ge/base/LogWriter.h"
 #include "ge/base/ThreadHooks.h"
 #include "ge/base/Types.h"
 #include "ge/os/Futex.h"
@@ -33,6 +41,8 @@ constexpr int kRuns = 7;
 constexpr int kDisabledCalls = 100'000'000;
 constexpr int kBursts = 2000;
 constexpr int kBurstSize = 400;  // about 80 bytes per entry: well inside a 64 KiB ring
+constexpr int kThreadedBursts = 500;
+constexpr int kThreadCounts[] = {1, 2, 4, 8, 16};
 
 void null_sink(void*, const ge::LogRecord&, const char*, ge::usize) noexcept
 {
@@ -66,12 +76,79 @@ double enabled_run()
     return total_ns / (double{kBursts} * kBurstSize);
 }
 
-void report(const char* name, std::vector<double> runs, double budget)
+// All threads wait until the last one arrives. Spins (yielding), so a burst
+// starts on every thread at once; a futex wake would stagger them by
+// microseconds, longer than part of a burst.
+class SpinBarrier {
+public:
+    explicit SpinBarrier(int count) : m_count(count) {}
+    void arrive_and_wait()
+    {
+        const int generation = m_generation.load(std::memory_order_acquire);
+        if (m_arrived.fetch_add(1, std::memory_order_acq_rel) + 1 == m_count) {
+            m_arrived.store(0, std::memory_order_relaxed);
+            m_generation.store(generation + 1, std::memory_order_release);
+            return;
+        }
+        while (m_generation.load(std::memory_order_acquire) == generation) {
+            std::this_thread::yield();
+        }
+    }
+
+private:
+    const int m_count;
+    std::atomic<int> m_arrived{0};
+    std::atomic<int> m_generation{0};
+};
+
+// N threads log their bursts at the same time. Returns each thread's ns per
+// message, sorted.
+std::vector<double> threaded_run(int threads)
+{
+    SpinBarrier barrier(threads);
+    std::vector<double> per_thread(static_cast<std::size_t>(threads));
+    std::vector<std::thread> pool;
+    pool.reserve(static_cast<std::size_t>(threads));
+    for (int t = 0; t < threads; ++t) {
+        pool.emplace_back([&, t] {
+            const std::string name = "bench " + std::to_string(t);
+            ge::on_thread_start(name.c_str());
+            double total_ns = 0;
+            for (int burst = 0; burst < kThreadedBursts; ++burst) {
+                barrier.arrive_and_wait();
+                const Clock::time_point start = Clock::now();
+                for (int i = 0; i < kBurstSize; ++i) {
+                    GE_LOG(bench, info, "frame {} value {}", i, 3.5);
+                }
+                total_ns += std::chrono::duration<double, std::nano>(Clock::now() - start).count();
+                barrier.arrive_and_wait();
+                if (t == 0) {
+                    ge::flush_log();  // not timed; the others wait at the next barrier
+                }
+            }
+            per_thread[static_cast<std::size_t>(t)] = total_ns / (double{kThreadedBursts} * kBurstSize);
+            ge::on_thread_exit();
+        });
+    }
+    for (std::thread& thread : pool) {
+        thread.join();
+    }
+    std::sort(per_thread.begin(), per_thread.end());
+    return per_thread;
+}
+
+double median_of(std::vector<double> values)
+{
+    std::sort(values.begin(), values.end());
+    return values[values.size() / 2];
+}
+
+void report(const char* name, std::vector<double> runs, double budget, const char* extra = "")
 {
     std::sort(runs.begin(), runs.end());
     const double median = runs[runs.size() / 2];
-    std::printf("%-9s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s\n", name, median, runs.front(), runs.back(),
-                budget, median <= budget ? "ok" : "OVER");
+    std::printf("%-11s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s%s\n", name, median, runs.front(),
+                runs.back(), budget, median <= budget ? "ok" : "OVER", extra);
 }
 
 }  // namespace
@@ -107,10 +184,28 @@ int main()
         ge::on_thread_exit();
     });
     bench.join();
+
+    // Per thread count: the median over runs of the median thread, and of the
+    // slowest thread.
+    std::vector<std::vector<double>> median_thread(std::size(kThreadCounts));
+    std::vector<std::vector<double>> slowest_thread(std::size(kThreadCounts));
+    for (int run = 0; run < kRuns; ++run) {
+        for (std::size_t i = 0; i < std::size(kThreadCounts); ++i) {
+            const std::vector<double> per_thread = threaded_run(kThreadCounts[i]);
+            median_thread[i].push_back(per_thread[per_thread.size() / 2]);
+            slowest_thread[i].push_back(per_thread.back());
+        }
+    }
     ge::stop_log_writer();
     writer.join();
 
     report("disabled", disabled, 2);
     report("enabled", enabled, 150);
+    for (std::size_t i = 0; i < std::size(kThreadCounts); ++i) {
+        const std::string name = "enabled x" + std::to_string(kThreadCounts[i]);
+        char extra[64];
+        std::snprintf(extra, sizeof(extra), "  (slowest thread %.2f ns)", median_of(slowest_thread[i]));
+        report(name.c_str(), median_thread[i], 150, extra);
+    }
     return 0;
 }

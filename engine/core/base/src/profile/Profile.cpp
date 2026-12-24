@@ -29,6 +29,12 @@ namespace {
 // Start and stop only: cold, and never taken by a marker.
 std::mutex g_lifetime_mutex;
 
+// Set by the first stop, under the mutex. Tracy is started at most once per process:
+// its startup sets up only the calling thread's producer state, so a second start
+// after a stop would leave other threads' state from the first run (untested in
+// Tracy, and not something to find out in a capture).
+bool g_profiler_stopped = false;
+
 // Tracy reads time with RDTSC and calls exit(1) in its startup when the TSC is
 // not invariant (CPUID 0x80000007, EDX bit 8). Checked here first, so a Profile
 // build on such a machine runs without the profiler instead of ending.
@@ -77,6 +83,10 @@ bool profiler_start() noexcept
     if (detail::profiler_on()) {
         return true;
     }
+    if (g_profiler_stopped) {
+        GE_LOG(core, warning, "profiler not started: it already ran and stopped in this process (Tracy starts once)");
+        return false;
+    }
     if (!tsc_is_invariant()) {
         GE_LOG(core, warning,
                "profiler not started: this CPU has no invariant TSC (set TRACY_NO_INVARIANT_CHECK=1 to start it "
@@ -99,6 +109,7 @@ void profiler_stop() noexcept
     // (Profile.h); Tracy's own threads are joined by the shutdown.
     detail::g_profiler_state.fetch_and(static_cast<u8>(~detail::kProfilerRunning), std::memory_order_acq_rel);
     ___tracy_shutdown_profiler();
+    g_profiler_stopped = true;
 }
 
 bool profiler_running() noexcept

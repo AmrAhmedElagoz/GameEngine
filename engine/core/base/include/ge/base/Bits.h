@@ -9,7 +9,6 @@
 // (D10) they compile to single LZCNT, TZCNT and POPCNT instructions.
 // The alignment helpers need a power-of-two alignment.
 
-#include <limits>
 #include <type_traits>
 
 #include "ge/base/Compiler.h"
@@ -28,11 +27,18 @@ namespace ge {
 template <class T>
 concept UnsignedInteger = std::is_integral_v<T> && std::is_unsigned_v<T> && !std::is_same_v<T, bool> && sizeof(T) <= 8;
 
+namespace detail {
+// std::numeric_limits<T>::digits for an UnsignedInteger (no padding bits on our
+// targets), without <limits>, which costs about 6 ms of front end in every file.
+template <UnsignedInteger T>
+inline constexpr int kBitsOf = static_cast<int>(sizeof(T) * 8);
+}  // namespace detail
+
 template <UnsignedInteger T>
 [[nodiscard]] GE_FORCEINLINE constexpr int countr_zero(T value) noexcept
 {
     if (value == 0) {
-        return std::numeric_limits<T>::digits;
+        return detail::kBitsOf<T>;
     }
 #if GE_COMPILER_MSVC
     if (std::is_constant_evaluated()) {
@@ -58,7 +64,7 @@ template <UnsignedInteger T>
 template <UnsignedInteger T>
 [[nodiscard]] GE_FORCEINLINE constexpr int countl_zero(T value) noexcept
 {
-    constexpr int digits = std::numeric_limits<T>::digits;
+    constexpr int digits = detail::kBitsOf<T>;
     if (value == 0) {
         return digits;
     }
@@ -113,7 +119,7 @@ template <UnsignedInteger T>
 template <UnsignedInteger T>
 [[nodiscard]] GE_FORCEINLINE constexpr int bit_width(T value) noexcept
 {
-    return std::numeric_limits<T>::digits - ge::countl_zero(value);
+    return detail::kBitsOf<T> - ge::countl_zero(value);
 }
 
 // Smallest power of two >= value (1 for 0).
@@ -139,7 +145,7 @@ template <UnsignedInteger T>
 template <UnsignedInteger T>
 [[nodiscard]] GE_FORCEINLINE constexpr T rotl(T value, int shift) noexcept
 {
-    constexpr int digits = std::numeric_limits<T>::digits;
+    constexpr int digits = detail::kBitsOf<T>;
     const int s = shift & (digits - 1);
     return s == 0 ? value : static_cast<T>((value << s) | (value >> (digits - s)));
 }
@@ -147,7 +153,7 @@ template <UnsignedInteger T>
 template <UnsignedInteger T>
 [[nodiscard]] GE_FORCEINLINE constexpr T rotr(T value, int shift) noexcept
 {
-    constexpr int digits = std::numeric_limits<T>::digits;
+    constexpr int digits = detail::kBitsOf<T>;
     const int s = shift & (digits - 1);
     return s == 0 ? value : static_cast<T>((value >> s) | (value << (digits - s)));
 }

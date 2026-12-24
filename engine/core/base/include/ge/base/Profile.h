@@ -12,8 +12,9 @@
 //
 // Lifetime. Tracy is built with TRACY_MANUAL_LIFETIME: it does nothing until
 // profiler_start() and is gone after profiler_stop(). Startup calls them at its
-// point in the startup order (after memory and logging, before os); until then
+// point in the startup order (os::initialize() and os::shutdown(), F5.1); until then
 // every marker is a no-op, so code may be profiled before the profiler exists.
+// Tracy runs at most once per process: no start after a stop.
 // profiler_stop() runs after every other thread has stopped: a thread still
 // inside a marker would use freed profiler state.
 //
@@ -56,9 +57,14 @@
 namespace ge {
 
 // Starts Tracy: its threads and its listening socket. Any thread; a second call
-// does nothing. Returns whether the profiler runs. It does not start, with a
-// warning in the log, on a CPU without an invariant TSC (some virtual machines):
-// Tracy would end the process there. The environment variable
+// while it runs does nothing. Returns whether the profiler runs. It does not start,
+// with a warning in the log:
+//   - after profiler_stop(): Tracy runs at most once per process, because its startup
+//     sets up only the calling thread's state, and a restart is untested. A program
+//     that starts and stops the platform layer again (tests) runs the second time
+//     without the profiler;
+//   - on a CPU without an invariant TSC (some virtual machines): Tracy would end the
+//     process there. A failed start of this kind may be tried again. The environment variable
 // TRACY_NO_INVARIANT_CHECK=1 starts it anyway, with timings that may drift.
 // With admin rights (Windows) or as root (Linux) Tracy also starts system
 // tracing: the kernel logger or perf, for context switches and sampling.
@@ -66,8 +72,9 @@ namespace ge {
 // needs it (Tracy calls an ETW function Wine lacks, and the process aborts).
 // Without profiling compiled in, does nothing and returns false.
 GE_BASE_API bool profiler_start() noexcept;
-// Stops Tracy and frees its state. Call it after every other thread has stopped.
-// A Tracy viewer that is connected loses the connection.
+// Stops Tracy and frees its state, for good: profiler_start() refuses to start it
+// again. Call it after every other thread has stopped. A Tracy viewer that is
+// connected loses the connection.
 GE_BASE_API void profiler_stop() noexcept;
 [[nodiscard]] GE_BASE_API bool profiler_running() noexcept;
 

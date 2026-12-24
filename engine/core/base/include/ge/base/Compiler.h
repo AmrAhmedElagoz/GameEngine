@@ -44,9 +44,16 @@
 #    error "Unsupported CPU: the engine targets x86-64 (D10)"
 #endif
 
-// Cache line size of every supported x86-64 CPU. Use it to keep data written by
-// different threads apart: alignas(GE_CACHE_LINE).
+// Cache line size of every supported x86-64 CPU. Use it for layout: data that
+// should fit in one line, or start on one.
 #define GE_CACHE_LINE 64
+
+// How far apart to keep data written by different threads: alignas(GE_FALSE_SHARING_SIZE).
+// Intel's L2 spatial prefetcher fetches cache lines in 128-byte-aligned pairs, so two
+// threads writing neighboring 64-byte lines still slow each other down. Not
+// std::hardware_destructive_interference_size: libstdc++ and MSVC say 64, and GCC
+// warns when it is used in a header (-Winterference-size).
+#define GE_FALSE_SHARING_SIZE 128
 
 // --- Inlining -----------------------------------------------------------------------
 // GE_FORCEINLINE inlines even in Debug (Clang and GCC honor always_inline at -O0;
@@ -123,4 +130,31 @@
 #    define GE_USED [[gnu::used]]
 #else
 #    define GE_USED
+#endif
+
+// GE_ASAN: 1 when AddressSanitizer instruments this build (the linux-clang-asan
+// preset). Allocators that hand out pieces of larger blocks poison what is not in use
+// (F2.4, F2.8), so ASan also catches use after a reset.
+#if defined(__SANITIZE_ADDRESS__)
+#    define GE_ASAN 1
+#elif defined(__has_feature)
+#    if __has_feature(address_sanitizer)
+#        define GE_ASAN 1
+#    endif
+#endif
+#if !defined(GE_ASAN)
+#    define GE_ASAN 0
+#endif
+
+// GE_COMPILER_BARRIER(): the compiler may not move memory accesses across it, keep
+// values in registers across it, or drop a store before it. No instruction. For
+// stores that code it cannot see reads: replaceable operator new is treated as a
+// builtin that touches no memory the program can see, so a tag scope's store around a
+// single new expression would be removed (F2.3).
+#if GE_COMPILER_CLANG || GE_COMPILER_GCC
+#    define GE_COMPILER_BARRIER() __asm__ __volatile__("" ::: "memory")
+#else
+extern "C" void _ReadWriteBarrier(void);
+#    pragma intrinsic(_ReadWriteBarrier)
+#    define GE_COMPILER_BARRIER() _ReadWriteBarrier()
 #endif
