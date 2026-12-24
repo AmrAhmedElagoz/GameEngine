@@ -42,6 +42,18 @@ struct ThreadStart {
 // rounded up to whole pages. The OS needs its own room on top (TLS, guard pages).
 usize usable_thread_stack(usize requested) noexcept;
 
+// Thread.cpp. Threads created and not yet joined (counted from fill() to clear()), for
+// os::shutdown()'s check that every other engine thread has been joined (F5.1).
+u32 live_thread_count() noexcept;
+
+// The OS part of what ThreadStart::os_main does, for the one engine thread os does not
+// create: the main thread, from os::initialize() and os::shutdown() (F5.1). Linux: the
+// alternate signal stack (not the name: the main thread's name is the process's, which
+// ps, top and killall show). Windows: the name debuggers show and the stack guarantee
+// (which cannot be lowered again, so main_thread_os_exit leaves it).
+void main_thread_os_start() noexcept;
+void main_thread_os_exit() noexcept;
+
 #if !defined(_WIN32)
 // The CPUs the process may run on, read once on first use (src/linux/Thread.cpp); null
 // if the kernel would not say. An empty ThreadDesc::affinity means these, and they are

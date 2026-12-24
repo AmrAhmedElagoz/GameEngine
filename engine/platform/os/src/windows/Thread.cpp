@@ -3,7 +3,8 @@
 //
 // CreateThread with the stack size as a reservation, so untouched pages cost no
 // memory. The thread starts suspended; the name, priority and CPU sets are set before
-// it runs. On the new thread, before base's start hook: SetThreadStackGuarantee.
+// it runs. On the new thread, before base's start hook: SetThreadStackGuarantee. The
+// main thread gets its name and guarantee from os::initialize() (main_thread_os_start).
 
 #include "ge/os/Thread.h"
 
@@ -159,6 +160,18 @@ DWORD WINAPI ThreadStart::os_main(void* argument) noexcept
     SetThreadStackGuarantee(&guarantee);
     run(thread);
     return 0;
+}
+
+void main_thread_os_start() noexcept
+{
+    set_name(GetCurrentThread(), "main");
+    ULONG guarantee = kStackGuarantee;
+    SetThreadStackGuarantee(&guarantee);
+}
+
+void main_thread_os_exit() noexcept
+{
+    // SetThreadStackGuarantee cannot lower the guarantee again, and the name is harmless.
 }
 
 }  // namespace detail

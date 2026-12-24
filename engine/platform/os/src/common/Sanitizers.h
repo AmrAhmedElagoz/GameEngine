@@ -26,6 +26,15 @@
 #    define GE_OS_TSAN 0
 #endif
 
+// On a function that reads memory ASan does not own: the ELF image the loader mapped,
+// where an instrumented global's poisoned padding can sit between two notes (SDL3's
+// .note.dlopen, for one). Calls to memcmp and memcpy inside are still checked.
+#if GE_OS_ASAN && (defined(__clang__) || defined(__GNUC__))
+#    define GE_OS_NO_ASAN __attribute__((no_sanitize("address")))
+#else
+#    define GE_OS_NO_ASAN
+#endif
+
 namespace ge::os::detail {
 
 // D11: stacks are 4x larger under ASan, 2x under TSan. Interfaces take the size a

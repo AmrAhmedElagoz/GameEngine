@@ -3,6 +3,7 @@
 
 #include "ge/os/Thread.h"
 
+#include <atomic>
 #include <cstring>
 
 #include "common/Sanitizers.h"
@@ -20,6 +21,9 @@ namespace {
 // wrapping around for absurd sizes.
 constexpr usize kMaxStackSize = usize{1} << 40;
 
+// Created and not yet joined. Thread creation is rare, so one shared counter costs nothing.
+constinit std::atomic<u32> g_live_threads{0};
+
 }  // namespace
 
 void ThreadStart::fill(Thread& thread, const ThreadDesc& desc) noexcept
@@ -35,6 +39,7 @@ void ThreadStart::fill(Thread& thread, const ThreadDesc& desc) noexcept
     const usize kept = length < Thread::kMaxNameLength ? length : Thread::kMaxNameLength;
     std::memcpy(thread.m_name, desc.name, kept);
     thread.m_name[kept] = '\0';
+    g_live_threads.fetch_add(1, std::memory_order_relaxed);
 }
 
 void ThreadStart::clear(Thread& thread) noexcept
@@ -44,6 +49,8 @@ void ThreadStart::clear(Thread& thread) noexcept
     thread.m_user_data = nullptr;
     thread.m_priority = ThreadPriority::normal;
     thread.m_name[0] = '\0';
+    // Release: os::shutdown() reads the count with acquire, after the join.
+    g_live_threads.fetch_sub(1, std::memory_order_release);
 }
 
 void ThreadStart::run(Thread& thread) noexcept
@@ -51,6 +58,11 @@ void ThreadStart::run(Thread& thread) noexcept
     on_thread_start(thread.m_name);
     thread.m_entry(thread.m_user_data);
     on_thread_exit();
+}
+
+u32 live_thread_count() noexcept
+{
+    return g_live_threads.load(std::memory_order_acquire);
 }
 
 usize usable_thread_stack(usize requested) noexcept

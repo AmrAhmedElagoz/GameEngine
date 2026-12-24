@@ -4,7 +4,8 @@
 // The thread's stack is glibc's (pthread_attr_setstacksize): reserved by mmap, so
 // untouched pages cost no memory. On the new thread, before base's start hook: the
 // name, the priority and an alternate signal stack. Affinity is set by
-// pthread_create itself, before the thread runs.
+// pthread_create itself, before the thread runs. The main thread gets the signal
+// stack from os::initialize() (main_thread_os_start).
 
 #include "ge/os/Thread.h"
 
@@ -191,6 +192,24 @@ void* ThreadStart::os_main(void* argument) noexcept
     run(thread);
     remove_signal_stack(signal_stack);
     return nullptr;
+}
+
+namespace {
+
+// The main thread's alternate signal stack, from os::initialize() to os::shutdown().
+SignalStack g_main_signal_stack;
+
+}  // namespace
+
+void main_thread_os_start() noexcept
+{
+    g_main_signal_stack = install_signal_stack();
+}
+
+void main_thread_os_exit() noexcept
+{
+    remove_signal_stack(g_main_signal_stack);
+    g_main_signal_stack = SignalStack{};
 }
 
 }  // namespace detail
