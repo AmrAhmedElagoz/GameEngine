@@ -13,24 +13,23 @@
 //                 can keep in rotation before its switches go cold (F6.3's pool)
 //
 // One switch is one direction. The number is the median of several runs, best and
-// worst next to it. The program pins itself to one logical CPU (--cpu N; by default the
-// first performance core, F5.13) and prints which kind of core that is, because a
-// hybrid CPU's efficiency cores are much slower. It also prints the CPU's name: CI's runners are not
-// one machine, and their caches and TLBs move the ring's steps. Only compare numbers
-// from one machine and one kind of core. Use the Profile or Shipping configuration.
+// worst next to it. The harness (ge/bench/Bench.h) pins the program to one logical CPU
+// (--cpu N; by default a performance core, F5.13) and prints which kind of core that
+// is, because a hybrid CPU's efficiency cores are much slower. It also prints the
+// CPU's name: CI's runners are not one machine, and their caches and TLBs move the
+// ring's steps. Only compare numbers from one machine and one kind of core. Use the
+// Profile or Shipping configuration.
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 
 #include <xmmintrin.h>
 
 #include "ge/base/Types.h"
+#include "ge/bench/Bench.h"
 #include "ge/os/Fiber.h"
-#include "ge/os/SystemInfo.h"
-#include "ge/os/Thread.h"
 
 using ge::f64;
 using ge::u32;
@@ -41,46 +40,14 @@ using ge::os::switch_fiber;
 
 namespace {
 
-constexpr u32 kRuns = 11;
-constexpr std::chrono::milliseconds kRunTime{50};
+// Smaller in a smoke run; set in main().
+u32 kRuns = 11;
+std::chrono::milliseconds kRunTime{50};
 constexpr u32 kSwitchesPerCheck = 10'000;  // between two looks at the clock
 constexpr u32 kMaxRing = 512;
 constexpr u32 kRingSizes[] = {2, 4, 8, 16, 32, 64, 128, 256, 512};
 constexpr u32 kInexact = 0x20;         // MXCSR's sticky "precision" exception flag
 constexpr u32 kExceptionFlags = 0x3F;  // all six sticky flags
-
-// --- Which CPU, and which kind of core -------------------------------------------------
-
-// The first usable performance core: where budgets are measured (F0.8).
-u32 default_cpu()
-{
-    const ge::os::CpuTopology& topology = ge::os::cpu_topology();
-    for (u32 i = 0; i < topology.logical_count; ++i) {
-        const ge::os::LogicalCpu& cpu = topology.cpus[i];
-        if (cpu.usable && cpu.kind == ge::os::CoreKind::performance) {
-            return cpu.cpu;
-        }
-    }
-    return 0;
-}
-
-const char* core_kind(u32 cpu)
-{
-    const ge::os::CpuTopology& topology = ge::os::cpu_topology();
-    for (u32 i = 0; i < topology.logical_count; ++i) {
-        if (topology.cpus[i].cpu == cpu) {
-            if (!topology.is_hybrid()) {
-                return "one kind of core";
-            }
-            switch (topology.cpus[i].kind) {
-            case ge::os::CoreKind::performance: return "performance core";
-            case ge::os::CoreKind::efficiency: return "efficiency core";
-            case ge::os::CoreKind::low_power: return "low-power core";
-            }
-        }
-    }
-    return "no such CPU";
-}
 
 // --- The cases ---------------------------------------------------------------------------
 
@@ -156,17 +123,21 @@ struct Result {
 template <typename Round>
 Result measure(Round&& round, u32 switches_per_round, u32 thread_mxcsr)
 {
-    f64 runs[kRuns];
+    f64 runs[11];
     time_run(round, switches_per_round, thread_mxcsr);  // warm up: caches, branch predictors, clocks
-    for (f64& run : runs) {
-        run = time_run(round, switches_per_round, thread_mxcsr);
+    for (u32 i = 0; i < kRuns; ++i) {
+        runs[i] = time_run(round, switches_per_round, thread_mxcsr);
     }
     std::sort(runs, runs + kRuns);
     return {runs[kRuns / 2], runs[0], runs[kRuns - 1]};
 }
 
-void print(const char* name, const Result& result)
+ge::bench::Session* g_session = nullptr;
+
+// budget: plan 2.1's 10 ns for the bare switch (0: none).
+void print(const char* name, const Result& result, f64 budget = 0)
 {
+    g_session->record(name, result.median, "ns", budget);
     std::printf("  %-14s %7.2f ns per switch  (best %.2f, worst %.2f)\n", name, result.median, result.best,
                 result.worst);
 }
@@ -240,23 +211,14 @@ Result ring(u32 size)
 
 int main(int argc, char** argv)
 {
-    u32 cpu = default_cpu();
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--cpu") == 0 && i + 1 < argc) {
-            cpu = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
-        } else {
-            std::fprintf(stderr, "usage: %s [--cpu N]\n", argv[0]);
-            return 2;
-        }
-    }
-    ge::os::CpuSet pin;
-    pin.add(cpu);
-    const bool pinned = ge::os::this_thread::set_affinity(pin).has_value();
+    ge::bench::Session session(argc, argv, {.name = "os_fiber", .title = "the bare fiber switch"});
+    g_session = &session;
+    kRuns = session.pick(11u, 1u);
+    kRunTime = session.pick(std::chrono::milliseconds{50}, std::chrono::milliseconds{1});
 
-    std::printf("Fiber switch, backend %s, %s\n", ge::os::fiber_backend_name(), ge::os::cpu_info().brand);
-    std::printf("  %s CPU %u (%s)\n", pinned ? "pinned to" : "NOT pinned, asked for", cpu, core_kind(cpu));
+    std::printf("Fiber switch, backend %s\n", ge::os::fiber_backend_name());
     std::printf("  fibers keep their own MXCSR: %s\n", fibers_keep_their_own_mxcsr() ? "yes" : "no");
-    print("equal flags", ping_pong(false));
+    print("equal flags", ping_pong(false), 10);
     print("flags differ", ping_pong(true));
     for (const u32 size : kRingSizes) {
         char name[16];

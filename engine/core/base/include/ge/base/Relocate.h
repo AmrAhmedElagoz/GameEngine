@@ -20,11 +20,37 @@
 // The member is inherited: a derived class that breaks the rule sets it to false.
 
 #include <cstring>
-#include <new>
 #include <type_traits>
 
+#include "ge/base/Compiler.h"
 #include "ge/base/Types.h"
 #include "ge/base/Utility.h"
+
+namespace ge::detail {
+
+// Construction in place without <new>, which costs a public header about 2 ms
+// of front end on its own (plan 2.2): `::new (ge::detail::InPlace{}, ptr) T(...)`
+// is the standard placement new under another signature. Always inlined, so
+// even a Debug build makes no call.
+struct InPlace {
+    explicit InPlace() = default;
+};
+
+}  // namespace ge::detail
+
+// Not noexcept, on purpose: a noexcept allocation function may return null, so
+// every new-expression would test the pointer before constructing (only the
+// standard placement new is exempt). That test cost push_back 30 % for large
+// arrays. Nothing here throws; engine code has no exceptions anyway.
+GE_FORCEINLINE void* operator new(ge::usize, ge::detail::InPlace, void* ptr)
+{
+    return ptr;
+}
+// The matching placement delete; MSVC warns without one.
+inline void operator delete(void*, ge::detail::InPlace, void*) noexcept
+{
+    // Nothing to free; engine code has no exceptions, so nothing calls it.
+}
 
 namespace ge {
 
@@ -44,7 +70,7 @@ GE_FORCEINLINE void relocate(T* dst, T* src, usize count) noexcept
         }
     } else {
         for (usize i = 0; i < count; ++i) {
-            ::new (static_cast<void*>(dst + i)) T(ge::move(src[i]));
+            ::new (InPlace{}, dst + i) T(ge::move(src[i]));
             src[i].~T();
         }
     }
@@ -61,12 +87,12 @@ GE_FORCEINLINE void relocate_overlapping(T* dst, T* src, usize count) noexcept
         }
     } else if (dst < src) {
         for (usize i = 0; i < count; ++i) {
-            ::new (static_cast<void*>(dst + i)) T(ge::move(src[i]));
+            ::new (InPlace{}, dst + i) T(ge::move(src[i]));
             src[i].~T();
         }
     } else {
         for (usize i = count; i > 0; --i) {
-            ::new (static_cast<void*>(dst + i - 1)) T(ge::move(src[i - 1]));
+            ::new (InPlace{}, dst + i - 1) T(ge::move(src[i - 1]));
             src[i - 1].~T();
         }
     }
@@ -93,7 +119,7 @@ GE_FORCEINLINE void copy_construct(T* dst, const T* src, usize count) noexcept
         }
     } else {
         for (usize i = 0; i < count; ++i) {
-            ::new (static_cast<void*>(dst + i)) T(src[i]);
+            ::new (InPlace{}, dst + i) T(src[i]);
         }
     }
 }

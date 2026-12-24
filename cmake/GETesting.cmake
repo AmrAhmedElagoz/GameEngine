@@ -14,8 +14,8 @@
 #     case, death-test mode in the child, and on Windows SetErrorMode,
 #     _CrtSetReportMode and _set_abort_behavior for every run.
 # Still missing from F0.7:
-#   - one ctest entry per test case (today: one entry per test binary);
-#   - ge_add_benchmark() (F0.8).
+#   - one ctest entry per test case (today: one entry per test binary).
+# ge_add_benchmark() (F0.8) is below.
 # Details and the log are in cmake/KT.md.
 # ---------------------------------------------------------------------------
 #
@@ -73,4 +73,70 @@ function(ge_add_test name)
 
     add_test(NAME unit.${name} COMMAND ${target})
     set_tests_properties(unit.${name} PROPERTIES LABELS "unit")
+endfunction()
+
+# ge_add_benchmark(<module> <name> SOURCES <files>... [LIBS <targets>...] [NIGHTLY])
+#
+# F0.8 (D16, D17): tests/performance/<module>/<name>_benchmark.cpp becomes the program
+# ge_bench_<module>_<name>, linked with the harness (ge/bench/Bench.h: nanobench,
+# pinning, large pages off, JSON), ge::<module> if it exists, and LIBS. Its results
+# are named "<module>_<name>". It is also the ctest test bench.<module>.<name>
+# (label "benchmark"), which runs it with --smoke: every benchmark keeps working in
+# every configuration, sanitizers included.
+#
+# NIGHTLY keeps the program out of the per-PR instruction counts (D17): fibers
+# (callgrind would need every fiber stack registered) and programs that measure
+# threads, whose counts depend on scheduling. scripts/bench.py reads the list from
+# <build>/benchmarks/<config>.json, which ge_write_benchmark_manifest() writes.
+function(ge_add_benchmark module name)
+    cmake_parse_arguments(ARG "NIGHTLY" "" "SOURCES;LIBS" ${ARGN})
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "ge_add_benchmark(${module} ${name}): no SOURCES")
+    endif()
+    set(target ge_bench_${module}_${name})
+    add_executable(${target} ${ARG_SOURCES})
+    set(module_target "")
+    if(TARGET ge::${module})
+        set(module_target ge::${module})
+    endif()
+    target_link_libraries(${target} PRIVATE ge_bench_support ge::build_settings ${module_target} ${ARG_LIBS})
+    set_target_properties(${target} PROPERTIES FOLDER "tests/performance")
+    _ge_link_runtime(${target})   # D20: the engine's operator new, as in a game
+    ge_split_debug(${target})     # also keeps valgrind 3.18 away from Clang's DWARF 5
+
+    # --no-pin: ctest runs tests in parallel, and every benchmark would pick the same CPU.
+    add_test(NAME bench.${module}.${name} COMMAND ${target} --smoke --no-pin)
+    set_tests_properties(bench.${module}.${name} PROPERTIES LABELS "benchmark")
+
+    set(nightly 0)
+    if(ARG_NIGHTLY)
+        set(nightly 1)
+    endif()
+    set_property(GLOBAL APPEND PROPERTY GE_BENCHMARKS "${module}_${name}|${target}|${nightly}")
+endfunction()
+
+# ge_write_benchmark_manifest()
+#
+# Writes <build>/benchmarks/<config>.json for scripts/bench.py: every benchmark of
+# ge_add_benchmark(), its program for that configuration, and whether it is nightly
+# only. Call once, after the last ge_add_benchmark().
+function(ge_write_benchmark_manifest)
+    get_property(entries GLOBAL PROPERTY GE_BENCHMARKS)
+    set(json "{\n  \"benchmarks\": [")
+    set(separator "")
+    foreach(entry IN LISTS entries)
+        string(REPLACE "|" ";" fields "${entry}")
+        list(GET fields 0 bench_name)
+        list(GET fields 1 target)
+        list(GET fields 2 nightly)
+        set(nightly_json false)
+        if(nightly)
+            set(nightly_json true)
+        endif()
+        string(APPEND json "${separator}\n    {\"name\": \"${bench_name}\", \"program\": \"$<TARGET_FILE:${target}>\", "
+                           "\"nightly_only\": ${nightly_json}}")
+        set(separator ",")
+    endforeach()
+    string(APPEND json "\n  ]\n}\n")
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/benchmarks/$<CONFIG>.json" CONTENT "${json}")
 endfunction()

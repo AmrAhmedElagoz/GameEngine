@@ -21,13 +21,17 @@
 
 #include "ge/base/Profile.h"
 #include "ge/base/ThreadHooks.h"
+#include "ge/bench/Bench.h"
 
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr int kRuns = 7;
-constexpr int kCalls = 20'000'000;
+// Smaller in a quick run (smoke, instruction counts); set in main().
+int kRuns = 7;
+int kCalls = 20'000'000;
+
+ge::bench::Session* g_session = nullptr;
 
 // Keeps the compiler from merging or removing loop iterations; emits no instruction.
 GE_FORCEINLINE void barrier()
@@ -78,10 +82,12 @@ void measure(const char* name, Loop loop, double budget)
     std::vector<double> runs;
     for (int run = 0; run < kRuns; ++run) {
         const double base = empty_loop();
+        const ge::bench::Counted counted = g_session->count(name, static_cast<ge::u64>(kCalls));
         runs.push_back(std::max(0.0, loop() - base));
     }
     std::sort(runs.begin(), runs.end());
     const double median = runs[runs.size() / 2];
+    g_session->record(name, median, "ns", budget);
     if (budget > 0) {
         std::printf("%-7s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s\n", name, median, runs.front(),
                     runs.back(), budget, median <= budget ? "ok" : "OVER");
@@ -92,8 +98,12 @@ void measure(const char* name, Loop loop, double budget)
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    ge::bench::Session session(argc, argv, {.name = "base_profile", .title = "Tracy markers"});
+    g_session = &session;
+    kRuns = session.pick(7, 1);
+    kCalls = session.pick(20'000'000, 10'000);
     ge::on_thread_start("main");
     measure("off", zone_loop, 0);
     // No system tracing (kernel logger, perf sampling): it would load the machine
@@ -106,7 +116,7 @@ int main()
     if (!ge::profiler_start()) {
         std::printf("the profiler did not start on this CPU (no invariant TSC): no zone budget measured\n");
         ge::on_thread_exit();
-        return 1;
+        return session.quick() ? 0 : 1;  // valgrind's CPU reports no invariant TSC
     }
     measure("zone", zone_loop, 20);
     measure("memory", memory_loop, 0);
