@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -34,6 +35,7 @@
 #include "ge/base/Profile.h"
 #include "ge/base/StackAlloc.h"
 #include "ge/base/ThreadHooks.h"
+#include "ge/bench/Bench.h"
 
 #if GE_BENCH_RAW_MIMALLOC
 #    include <mimalloc.h>
@@ -43,23 +45,26 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr int kRuns = 7;
-constexpr int kCalls = 20'000'000;
+// Smaller in a quick run (smoke, instruction counts); set in main().
+int g_runs = 7;
+int g_calls = 20'000'000;
 constexpr ge::usize kSize = 64;
+
+ge::bench::Session* g_session = nullptr;
 
 // Every block's address is stored here, so no allocation can be removed.
 void* volatile g_sink = nullptr;
 
 double ns_since(Clock::time_point start)
 {
-    return std::chrono::duration<double, std::nano>(Clock::now() - start).count() / kCalls;
+    return std::chrono::duration<double, std::nano>(Clock::now() - start).count() / g_calls;
 }
 
 #if GE_BENCH_RAW_MIMALLOC
 double raw_loop()
 {
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kCalls; ++i) {
+    for (int i = 0; i < g_calls; ++i) {
         void* block = mi_malloc(kSize);
         g_sink = block;
         mi_free(block);
@@ -72,7 +77,7 @@ double heap_loop()
 {
     ge::HeapAlloc<ge::MemoryTag::jobs> heap;
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kCalls; ++i) {
+    for (int i = 0; i < g_calls; ++i) {
         void* block = heap.allocate(kSize, 16);
         g_sink = block;
         heap.deallocate(block, kSize);
@@ -83,7 +88,7 @@ double heap_loop()
 double new_loop()
 {
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kCalls; ++i) {
+    for (int i = 0; i < g_calls; ++i) {
         void* block = ::operator new(kSize);
         g_sink = block;
         ::operator delete(block);
@@ -96,7 +101,7 @@ double frame_loop()
     constexpr int kPerFrame = 512;
     ge::FrameAlloc frame;
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kCalls; i += kPerFrame) {
+    for (int i = 0; i < g_calls; i += kPerFrame) {
         static_cast<void>(ge::advance_frame());
         for (int j = 0; j < kPerFrame; ++j) {
             g_sink = frame.allocate(kSize, 16);
@@ -110,7 +115,7 @@ double stack_loop()
     constexpr int kPerScope = 512;
     static ge::StackArena arena(ge::MemoryTag::core);
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kCalls; i += kPerScope) {
+    for (int i = 0; i < g_calls; i += kPerScope) {
         const ge::StackScope scope(arena);
         for (int j = 0; j < kPerScope; ++j) {
             g_sink = arena.allocate(kSize, 16);
@@ -119,16 +124,25 @@ double stack_loop()
     return ns_since(start);
 }
 
+// budget: plan 2.1's limit in ns (0: none); against raw, F2.3's 10 % is recorded as
+// the ratio.
 template <class Loop>
-double measure(const char* name, Loop loop, double raw)
+double measure(const char* name, Loop loop, double raw, double budget = 0)
 {
     std::vector<double> runs;
-    runs.reserve(kRuns);
-    for (int run = 0; run < kRuns; ++run) {
+    runs.reserve(g_runs);
+    for (int run = 0; run < g_runs; ++run) {
+        const ge::bench::Counted counted = g_session->count(name, static_cast<ge::u64>(g_calls));
         runs.push_back(loop());
     }
     std::sort(runs.begin(), runs.end());
     const double median = runs[runs.size() / 2];
+    g_session->record(name, median, "ns", budget);
+    if (raw > 0) {
+        char ratio_name[32];
+        std::snprintf(ratio_name, sizeof(ratio_name), "%s/raw", name);
+        g_session->record(ratio_name, median / raw, "ratio", std::strcmp(name, "slot") == 0 ? 1.10 : 0);
+    }
     std::printf("%-7s %6.2f ns  (best %.2f, worst %.2f)", name, median, runs.front(), runs.back());
     if (raw > 0) {
         std::printf("  %+.1f %% against raw", (median / raw - 1.0) * 100.0);
@@ -139,8 +153,13 @@ double measure(const char* name, Loop loop, double raw)
 
 }  // namespace
 
-int main(int argc, char**)
+int main(int argc, char** argv)
 {
+    ge::bench::Session session(argc, argv, {.name = "base_heap", .title = "the heap, frame and stack allocators"});
+    g_session = &session;
+    g_runs = session.pick(7, 1);
+    g_calls = session.pick(20'000'000, 10'240);  // a multiple of 512, for frame and stack
+
     // A program that never switches memory events on lets ThinLTO prove they stay
     // off and drop the check from the heap; a real program keeps it. A value the
     // compiler cannot know keeps it here too (always false; nothing in Shipping).
@@ -155,8 +174,8 @@ int main(int argc, char**)
 #endif
     measure("slot", heap_loop, raw);
     measure("new", new_loop, raw);
-    measure("frame", frame_loop, 0);
-    measure("stack", stack_loop, 0);
+    measure("frame", frame_loop, 0, 2);
+    measure("stack", stack_loop, 0, 2);
     ge::on_thread_exit();
 
     std::thread foreign([raw] { measure("bucket", heap_loop, raw); });  // null context

@@ -28,6 +28,7 @@
 #include "ge/base/LogWriter.h"
 #include "ge/base/ThreadHooks.h"
 #include "ge/base/Types.h"
+#include "ge/bench/Bench.h"
 #include "ge/os/Futex.h"
 
 GE_DECLARE_LOG_CATEGORY(bench);
@@ -37,11 +38,14 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr int kRuns = 7;
-constexpr int kDisabledCalls = 100'000'000;
-constexpr int kBursts = 2000;
+// Smaller in a smoke run; set in main().
+int g_runs = 7;
+int g_disabled_calls = 100'000'000;
+int g_bursts = 2000;
 constexpr int kBurstSize = 400;  // about 80 bytes per entry: well inside a 64 KiB ring
-constexpr int kThreadedBursts = 500;
+int g_threaded_bursts = 500;
+
+ge::bench::Session* g_session = nullptr;
 constexpr int kThreadCounts[] = {1, 2, 4, 8, 16};
 
 void null_sink(void*, const ge::LogRecord&, const char*, ge::usize) noexcept
@@ -56,16 +60,16 @@ double ns_since(Clock::time_point start, double count)
 double disabled_run()
 {
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kDisabledCalls; ++i) {
+    for (int i = 0; i < g_disabled_calls; ++i) {
         GE_LOG(bench, debug, "frame {} value {}", i, 3.5);
     }
-    return ns_since(start, kDisabledCalls);
+    return ns_since(start, g_disabled_calls);
 }
 
 double enabled_run()
 {
     double total_ns = 0;
-    for (int burst = 0; burst < kBursts; ++burst) {
+    for (int burst = 0; burst < g_bursts; ++burst) {
         const Clock::time_point start = Clock::now();
         for (int i = 0; i < kBurstSize; ++i) {
             GE_LOG(bench, info, "frame {} value {}", i, 3.5);
@@ -73,7 +77,7 @@ double enabled_run()
         total_ns += std::chrono::duration<double, std::nano>(Clock::now() - start).count();
         ge::flush_log();  // not timed
     }
-    return total_ns / (double{kBursts} * kBurstSize);
+    return total_ns / (static_cast<double>(g_bursts) * kBurstSize);
 }
 
 // All threads wait until the last one arrives. Spins (yielding), so a burst
@@ -114,7 +118,7 @@ std::vector<double> threaded_run(int threads)
             const std::string name = "bench " + std::to_string(t);
             ge::on_thread_start(name.c_str());
             double total_ns = 0;
-            for (int burst = 0; burst < kThreadedBursts; ++burst) {
+            for (int burst = 0; burst < g_threaded_bursts; ++burst) {
                 barrier.arrive_and_wait();
                 const Clock::time_point start = Clock::now();
                 for (int i = 0; i < kBurstSize; ++i) {
@@ -126,7 +130,7 @@ std::vector<double> threaded_run(int threads)
                     ge::flush_log();  // not timed; the others wait at the next barrier
                 }
             }
-            per_thread[static_cast<std::size_t>(t)] = total_ns / (double{kThreadedBursts} * kBurstSize);
+            per_thread[static_cast<std::size_t>(t)] = total_ns / (static_cast<double>(g_threaded_bursts) * kBurstSize);
             ge::on_thread_exit();
         });
     }
@@ -147,14 +151,25 @@ void report(const char* name, std::vector<double> runs, double budget, const cha
 {
     std::sort(runs.begin(), runs.end());
     const double median = runs[runs.size() / 2];
+    g_session->record(name, median, "ns", budget);
     std::printf("%-11s %8.2f ns  (best %.2f, worst %.2f)  budget %.0f ns  %s%s\n", name, median, runs.front(),
                 runs.back(), budget, median <= budget ? "ok" : "OVER", extra);
 }
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    // Not pinned as a whole: the writer and the threaded runs start threads, which
+    // would inherit the pin. The single-threaded runs pin their own thread.
+    ge::bench::Session session(argc, argv,
+                               {.name = "base_log", .title = "logging, caller side", .pin = ge::bench::Pin::none});
+    g_session = &session;
+    g_runs = session.pick(7, 1);
+    g_disabled_calls = session.pick(100'000'000, 10'000);
+    g_bursts = session.pick(2000, 5);
+    g_threaded_bursts = session.pick(500, 2);
+
     ge::set_log_console_enabled(false);
     ge::LogSink sink;
     sink.write = &null_sink;
@@ -176,8 +191,9 @@ int main()
     std::vector<double> disabled;
     std::vector<double> enabled;
     std::thread bench([&] {
+        ge::bench::pin_this_thread();
         ge::on_thread_start("bench");
-        for (int run = 0; run < kRuns; ++run) {
+        for (int run = 0; run < g_runs; ++run) {
             disabled.push_back(disabled_run());
             enabled.push_back(enabled_run());
         }
@@ -189,7 +205,7 @@ int main()
     // slowest thread.
     std::vector<std::vector<double>> median_thread(std::size(kThreadCounts));
     std::vector<std::vector<double>> slowest_thread(std::size(kThreadCounts));
-    for (int run = 0; run < kRuns; ++run) {
+    for (int run = 0; run < g_runs; ++run) {
         for (std::size_t i = 0; i < std::size(kThreadCounts); ++i) {
             const std::vector<double> per_thread = threaded_run(kThreadCounts[i]);
             median_thread[i].push_back(per_thread[per_thread.size() / 2]);
@@ -206,6 +222,7 @@ int main()
         char extra[64];
         std::snprintf(extra, sizeof(extra), "  (slowest thread %.2f ns)", median_of(slowest_thread[i]));
         report(name.c_str(), median_thread[i], 150, extra);
+        g_session->record((name + " slowest").c_str(), median_of(slowest_thread[i]), "ns");
     }
     return 0;
 }

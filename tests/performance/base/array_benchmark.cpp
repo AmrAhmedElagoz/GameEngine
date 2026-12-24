@@ -10,122 +10,111 @@
 //               Array (trivially relocatable), one by one for std::vector
 //
 // Both use the engine heap: Array through HeapAlloc (mimalloc, D20),
-// std::vector through the engine's global operator new (F0.3). Each number is
-// nanoseconds per element, the median of several runs. Use Profile or
-// Shipping: Debug and Development check every index.
+// std::vector through the engine's global operator new (F0.3). Each case is
+// timed by nanobench (ns per element), and the budget is the ratio ge/std.
+// Use Profile or Shipping: Debug and Development check every index.
 
-#include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <vector>
 
 #include "ge/base/Array.h"
+#include "ge/bench/Bench.h"
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using ge::f64;
+using ge::u64;
 
-constexpr int kRuns = 9;
-constexpr long kElementsPerRun = 1L << 24;
-
-// Keeps a value or pointer alive in the compiler's eyes, so loops and
-// allocations are not removed. Emits no instruction.
-template <class T>
-GE_FORCEINLINE void keep(const T& value)
-{
-#if GE_COMPILER_MSVC
-    static volatile const void* sink;
-    sink = &value;
-#else
-    asm volatile("" : : "r"(&value) : "memory");
-#endif
-}
-
-template <class Fn>
-double median_ns_per_element(long elements, Fn&& fn)
-{
-    double runs[kRuns];
-    for (double& run : runs) {
-        const Clock::time_point start = Clock::now();
-        fn();
-        run = std::chrono::duration<double, std::nano>(Clock::now() - start).count() / static_cast<double>(elements);
-    }
-    std::sort(runs, runs + kRuns);
-    return runs[kRuns / 2];
-}
+constexpr f64 kBudget = 1.05;  // plan 2.1: no slower than std::vector, within 5 % noise
 
 template <class Container>
-double push(long count)
+void push(u64 count)
 {
-    const long rounds = kElementsPerRun / count;
-    return median_ns_per_element(rounds * count, [&] {
-        for (long r = 0; r < rounds; ++r) {
-            Container c;
-            for (long i = 0; i < count; ++i) {
-                // NOLINTNEXTLINE(performance-inefficient-vector-operation): growth is what is measured
-                c.push_back(static_cast<int>(i));
-            }
-            keep(c.data()[count - 1]);
-        }
-    });
-}
-
-template <class Container>
-double iterate()
-{
-    constexpr long kCount = 1L << 20;
     Container c;
-    c.reserve(kCount);
-    for (long i = 0; i < kCount; ++i) {
+    for (u64 i = 0; i < count; ++i) {
+        // NOLINTNEXTLINE(performance-inefficient-vector-operation): growth is what is measured
         c.push_back(static_cast<int>(i));
     }
-    const long passes = kElementsPerRun / kCount;
-    return median_ns_per_element(passes * kCount, [&] {
-        for (long p = 0; p < passes; ++p) {
-            keep(c);
-            unsigned sum = 0;
-            for (int v : c) {
-                sum += static_cast<unsigned>(v);
-            }
-            keep(sum);
-        }
-    });
+    ge::bench::keep(c.data()[count - 1]);
+}
+
+template <class Container>
+Container filled(u64 count)
+{
+    Container c;
+    c.reserve(count);
+    for (u64 i = 0; i < count; ++i) {
+        c.push_back(static_cast<int>(i));
+    }
+    return c;
+}
+
+template <class Container>
+void iterate(const Container& c)
+{
+    ge::bench::keep(c);
+    unsigned sum = 0;
+    for (const int v : c) {
+        sum += static_cast<unsigned>(v);
+    }
+    ge::bench::keep(sum);
 }
 
 template <class Outer>
-double push_moved()
+void push_moved(u64 count)
 {
-    constexpr long kCount = 4096;
-    const long rounds = (kElementsPerRun / 16) / kCount;
-    return median_ns_per_element(rounds * kCount, [&] {
-        for (long r = 0; r < rounds; ++r) {
-            Outer outer;
-            for (long i = 0; i < kCount; ++i) {
-                // NOLINTNEXTLINE(performance-inefficient-vector-operation): growth is what is measured
-                outer.emplace_back();
-            }
-            keep(outer.data()[kCount - 1]);
-        }
-    });
+    Outer outer;
+    for (u64 i = 0; i < count; ++i) {
+        // NOLINTNEXTLINE(performance-inefficient-vector-operation): growth is what is measured
+        outer.emplace_back();
+    }
+    ge::bench::keep(outer.data()[count - 1]);
 }
 
-void row(const char* name, double std_ns, double ge_ns, bool budgeted)
+// Times both, records ge/std; budgeted rows carry plan 2.1's limit.
+template <class Std, class Ge>
+void compare(ge::bench::Session& session, const char* name, u64 ops, Std&& std_case, Ge&& ge_case, bool budgeted)
 {
-    const double ratio = ge_ns / std_ns;
-    const char* verdict = !budgeted ? "" : ratio <= 1.05 ? "ok" : "OVER BUDGET";
+    char std_name[64];
+    char ge_name[64];
+    char ratio_name[64];
+    std::snprintf(std_name, sizeof(std_name), "%s std", name);
+    std::snprintf(ge_name, sizeof(ge_name), "%s ge", name);
+    std::snprintf(ratio_name, sizeof(ratio_name), "%s ge/std", name);
+    const f64 std_ns = session.time(std_name, ops, std_case);
+    const f64 ge_ns = session.time(ge_name, ops, ge_case);
+    if (session.quick()) {
+        return;
+    }
+    const f64 ratio = ge_ns / std_ns;
+    session.record(ratio_name, ratio, "ratio", budgeted ? kBudget : 0);
+    const char* verdict = !budgeted ? "" : ratio <= kBudget ? "ok" : "OVER BUDGET";
     std::printf("%-14s %10.3f %10.3f %8.2f  %s\n", name, std_ns, ge_ns, ratio, verdict);
 }
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
-    std::printf("Array against std::vector, ns per element (median of %d runs)\n", kRuns);
+    ge::bench::Session session(argc, argv, {.name = "base_array", .title = "Array against std::vector"});
+    std::printf("ns per element (nanobench, median of 11 epochs)\n");
     std::printf("%-14s %10s %10s %8s  %s\n", "", "std", "ge", "ge/std", "budget: ge/std <= 1.05");
-    row("push 16", push<std::vector<int>>(16), push<ge::Array<int>>(16), true);
-    row("push 1024", push<std::vector<int>>(1024), push<ge::Array<int>>(1024), true);
-    row("push 2^20", push<std::vector<int>>(1L << 20), push<ge::Array<int>>(1L << 20), true);
-    row("iterate 2^20", iterate<std::vector<int>>(), iterate<ge::Array<int>>(), true);
-    row("push moved", push_moved<std::vector<std::vector<int>>>(), push_moved<ge::Array<ge::Array<int>>>(), false);
+
+    // The same sizes in every mode: a quick run (smoke, instructions) makes fewer calls.
+    constexpr u64 kLarge = u64{1} << 20;
+    compare(session, "push 16", 16, [] { push<std::vector<int>>(16); }, [] { push<ge::Array<int>>(16); }, true);
+    compare(session, "push 1024", 1024, [] { push<std::vector<int>>(1024); }, [] { push<ge::Array<int>>(1024); }, true);
+    compare(
+        session, "push 2^20", kLarge, [] { push<std::vector<int>>(kLarge); }, [] { push<ge::Array<int>>(kLarge); },
+        true);
+
+    constexpr u64 count = kLarge;
+    const auto std_ints = filled<std::vector<int>>(count);
+    const auto ge_ints = filled<ge::Array<int>>(count);
+    compare(session, "iterate 2^20", count, [&] { iterate(std_ints); }, [&] { iterate(ge_ints); }, true);
+
+    compare(
+        session, "push moved", 4096, [] { push_moved<std::vector<std::vector<int>>>(4096); },
+        [] { push_moved<ge::Array<ge::Array<int>>>(4096); }, false);
     return 0;
 }

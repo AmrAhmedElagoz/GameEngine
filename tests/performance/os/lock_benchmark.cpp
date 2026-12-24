@@ -21,6 +21,7 @@
 
 #include "ge/base/Compiler.h"
 #include "ge/base/Types.h"
+#include "ge/bench/Bench.h"
 #include "ge/os/Sync.h"
 
 #if defined(_WIN32)
@@ -51,8 +52,11 @@ struct NativeLock {
 };
 #endif
 
-constexpr u32 kRuns = 11;
-constexpr std::chrono::milliseconds kRunTime{40};
+// Smaller in a smoke run; set in main().
+u32 g_runs = 11;
+std::chrono::milliseconds g_run_time{40};
+
+ge::bench::Session* g_session = nullptr;
 
 // The guarded data shares the lock's line, as in real code.
 template <class Lock>
@@ -117,7 +121,7 @@ f64 run_once(u32 thread_count, const Case& what)
     }
     const auto start = std::chrono::steady_clock::now();
     go.store(true, std::memory_order_release);
-    std::this_thread::sleep_for(kRunTime);
+    std::this_thread::sleep_for(g_run_time);
     stop.store(true);
     for (std::thread& thread : threads) {
         thread.join();
@@ -144,7 +148,7 @@ void compare(const Case& what, u32 thread_count)
     std::vector<f64> ours;
     std::vector<f64> native;
     std::vector<f64> spin;
-    for (u32 i = 0; i < kRuns; ++i) {  // taking turns, so that a slow moment hits all of them
+    for (u32 i = 0; i < g_runs; ++i) {  // taking turns, so that a slow moment hits all of them
         ours.push_back(run_once<ge::os::Mutex>(thread_count, what));
         native.push_back(run_once<NativeLock>(thread_count, what));
         spin.push_back(run_once<ge::os::SpinLock>(thread_count, what));
@@ -152,14 +156,28 @@ void compare(const Case& what, u32 thread_count)
     const Summary a = summarize(ours);
     const Summary b = summarize(native);
     const Summary c = summarize(spin);
+    char name[64];
+    std::snprintf(name, sizeof(name), "%s x%u Mutex", what.name, thread_count);
+    g_session->record(name, a.median, "ns");
+    std::snprintf(name, sizeof(name), "%s x%u %s", what.name, thread_count, kNativeName);
+    g_session->record(name, b.median, "ns");
+    std::snprintf(name, sizeof(name), "%s x%u SpinLock", what.name, thread_count);
+    g_session->record(name, c.median, "ns");
     std::printf("%-6s %7u   %7.1f (%6.1f - %6.1f)   %7.1f (%6.1f - %6.1f)   %5.2f   %7.1f\n", what.name, thread_count,
                 a.median, a.best, a.worst, b.median, b.best, b.worst, a.median / b.median, c.median);
 }
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    // Not pinned: the threads would inherit the pin and share one CPU.
+    ge::bench::Session session(
+        argc, argv, {.name = "os_locks", .title = "Mutex against the OS's lock", .pin = ge::bench::Pin::none});
+    g_session = &session;
+    g_runs = session.pick(11u, 1u);
+    g_run_time = session.pick(std::chrono::milliseconds{40}, std::chrono::milliseconds{1});
+
     const u32 cpus = std::max(1u, std::thread::hardware_concurrency());
     std::printf("ns per lock + unlock, %u logical CPUs. ratio: Mutex / %s, below 1 is better\n\n", cpus, kNativeName);
     std::printf("%-6s %7s   %-25s   %-25s   %5s   %7s\n", "case", "threads", "Mutex", kNativeName, "ratio", "SpinLock");

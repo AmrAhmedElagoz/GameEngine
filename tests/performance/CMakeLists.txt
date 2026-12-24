@@ -1,40 +1,39 @@
-# Benchmarks. Minimal until ge_add_benchmark() exists (F0.8): plain programs that print
-# their results. Built everywhere, run by hand or by a CI step, never by ctest.
-# Use the Profile or Shipping configuration.
+# Benchmarks (F0.8, D16, D17): one program per tests/performance/<module>/<name>_benchmark.cpp,
+# built with ge_add_benchmark() (cmake/GETesting.cmake) on the harness in support/.
+# scripts/bench.py runs them, writes JSON and compares with a baseline; ctest only
+# smoke-tests them (bench.<module>.<name>). Measure in Profile (plan 2.1).
 
-add_executable(ge_bench_os_locks os/lock_benchmark.cpp)
-target_link_libraries(ge_bench_os_locks PRIVATE ge::os ge::build_settings)
-set_target_properties(ge_bench_os_locks PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_os_locks)
+# The harness: ge/bench/Bench.h, nanobench's implementation.
+add_library(ge_bench_support STATIC support/Bench.cpp support/nanobench.cpp)
+target_include_directories(ge_bench_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/support/include")
+target_link_libraries(ge_bench_support PUBLIC ge3p::nanobench ge::base ge::os PRIVATE ge::build_settings)
+set_target_properties(ge_bench_support PROPERTIES FOLDER "tests/performance")
 
-# F5.8, plan 2.1: the bare fiber switch, including the MXCSR case (os/KT.md).
-add_executable(ge_bench_os_fiber os/fiber_benchmark.cpp)
-target_link_libraries(ge_bench_os_fiber PRIVATE ge::os ge::build_settings)
-set_target_properties(ge_bench_os_fiber PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_os_fiber)
+# --- base ---------------------------------------------------------------------------
 
-add_executable(ge_bench_base_log base/log_benchmark.cpp)
-target_link_libraries(ge_bench_base_log PRIVATE ge::base ge::os ge::build_settings)
-set_target_properties(ge_bench_base_log PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_base_log)
+# F3.1: Array against std::vector.
+ge_add_benchmark(base array SOURCES base/array_benchmark.cpp)
 
-add_executable(ge_bench_base_profile base/profile_benchmark.cpp)
-target_link_libraries(ge_bench_base_profile PRIVATE ge::base ge::build_settings)
-set_target_properties(ge_bench_base_profile PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_base_profile)
-
-add_executable(ge_bench_base_array base/array_benchmark.cpp)
-target_link_libraries(ge_bench_base_array PRIVATE ge::base ge::build_settings)
-set_target_properties(ge_bench_base_array PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_base_array)
-
-# F2.2: the heap path with tag counting, against raw mimalloc where the build links
-# mimalloc statically (the same copy ge_base uses).
-add_executable(ge_bench_base_heap base/heap_benchmark.cpp)
-target_link_libraries(ge_bench_base_heap PRIVATE ge::base ge::build_settings)
+# F2.2, F2.3: the heap path with tag counting, against raw mimalloc where the build
+# links mimalloc statically (the same copy ge_base uses).
+ge_add_benchmark(base heap SOURCES base/heap_benchmark.cpp)
 if(GE_ALLOCATOR STREQUAL "mimalloc" AND NOT GE_SHARED_LIBS)
     target_link_libraries(ge_bench_base_heap PRIVATE ge3p::mimalloc)
     target_compile_definitions(ge_bench_base_heap PRIVATE GE_BENCH_RAW_MIMALLOC=1)
 endif()
-set_target_properties(ge_bench_base_heap PROPERTIES FOLDER "tests/performance")
-_ge_link_runtime(ge_bench_base_heap)
+
+# F1.4: logging, caller side; a writer thread runs.
+ge_add_benchmark(base log SOURCES base/log_benchmark.cpp NIGHTLY)
+
+# F1.5: Tracy markers with and without a profiler started.
+ge_add_benchmark(base profile SOURCES base/profile_benchmark.cpp)
+
+# --- os -----------------------------------------------------------------------------
+
+# F5.8, plan 2.1: the bare fiber switch, including the MXCSR case (os/KT.md).
+ge_add_benchmark(os fiber SOURCES os/fiber_benchmark.cpp NIGHTLY)
+
+# F5.7: Mutex against the OS's lock, 1 to N threads.
+ge_add_benchmark(os locks SOURCES os/lock_benchmark.cpp NIGHTLY)
+
+ge_write_benchmark_manifest()

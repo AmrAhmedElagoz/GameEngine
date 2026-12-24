@@ -38,7 +38,6 @@
 //   children; }), as long as it is complete where the array is used.
 
 #include <initializer_list>
-#include <new>
 #include <type_traits>
 
 #include "ge/base/Allocator.h"
@@ -152,12 +151,12 @@ public:
     {
         if (GE_UNLIKELY(m_size == m_capacity)) {
             const Growth growth = start_growth(m_alloc, m_data, m_size, m_capacity, 1);
-            T* slot = ::new (static_cast<void*>(growth.data + m_size)) T(ge::forward<Args>(args)...);
+            T* slot = ::new (detail::InPlace{}, growth.data + m_size) T(ge::forward<Args>(args)...);
             adopt(growth);
             ++m_size;
             return *slot;
         }
-        T* slot = ::new (static_cast<void*>(m_data + m_size)) T(ge::forward<Args>(args)...);
+        T* slot = ::new (detail::InPlace{}, m_data + m_size) T(ge::forward<Args>(args)...);
         ++m_size;
         return *slot;
     }
@@ -186,7 +185,7 @@ public:
             if (!try_grow_in_place(capacity)) {
                 // One pass into the new block: no shift.
                 const Block block = allocate_block(m_alloc, capacity);
-                ::new (static_cast<void*>(block.data + index)) T(ge::move(value));
+                ::new (detail::InPlace{}, block.data + index) T(ge::move(value));
                 detail::relocate(block.data, m_data, index);
                 detail::relocate(block.data + index + 1, m_data + index, m_size - index);
                 replace_block(block);
@@ -195,7 +194,7 @@ public:
             }
         }
         detail::relocate_overlapping(m_data + index + 1, m_data + index, m_size - index);
-        T* slot = ::new (static_cast<void*>(m_data + index)) T(ge::move(value));
+        T* slot = ::new (detail::InPlace{}, m_data + index) T(ge::move(value));
         ++m_size;
         return *slot;
     }
@@ -263,8 +262,8 @@ public:
     void resize(usize new_size) noexcept
     {
         resize_with(new_size, [](T* slot, usize count) noexcept {
-            for (usize i = 0; i < count; ++i) {
-                ::new (static_cast<void*>(slot + i)) T();
+            for (T* const last = slot + count; slot != last; ++slot) {
+                ::new (detail::InPlace{}, slot) T();
             }
         });
     }
@@ -272,8 +271,8 @@ public:
     void resize(usize new_size, const T& value) noexcept
     {
         resize_with(new_size, [&](T* slot, usize count) noexcept {
-            for (usize i = 0; i < count; ++i) {
-                ::new (static_cast<void*>(slot + i)) T(value);
+            for (T* const last = slot + count; slot != last; ++slot) {
+                ::new (detail::InPlace{}, slot) T(value);
             }
         });
     }
