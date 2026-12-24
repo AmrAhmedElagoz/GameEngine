@@ -1,0 +1,293 @@
+#pragma once
+
+// The job system (F6). DRAFT FOR THE F6.1 API REVIEW: declared, not implemented.
+// The questions for the review are in jobs/KT.md (Open questions). The example,
+// tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked.
+//
+// A job is a function and a pointer (or a small lambda) that some worker thread runs
+// on a fiber. A Counter tracks a group of jobs; wait() parks the calling job's fiber
+// until the counter drops, and the worker runs other jobs meanwhile.
+//
+//   ge::jobs::Counter done;
+//   ge::jobs::run([&mesh] { build_bounds(mesh); }, &done);        // capture <= 48 bytes
+//   ge::jobs::parallel_for(count, 64, [&](ge::jobs::JobRange r) { // 64 items per batch
+//       for (ge::u32 i = r.begin; i < r.end; ++i) { skin(i); }
+//   });                                                          // returns when all ran
+//   ge::jobs::wait(done);
+//
+// Startup order (plan, section 5): os::initialize() -> jobs::initialize() -> the app;
+// jobs::shutdown() before os::shutdown().
+//
+// Rules
+//   - A job can resume on another thread after every wait(). Never keep a thread_local
+//     value or address, errno, or a held os::Mutex across wait(); use jobs::Mutex
+//     (below). The full list is in jobs/KT.md, Gotchas. Code on the main thread is the
+//     exception: it stays on the main thread (initialize() makes it a fiber that only
+//     the main thread resumes).
+//   - Nothing here allocates after initialize() or fails: jobs, fibers and wait-list
+//     entries come from fixed pools sized by JobsDesc. Running out of any of them is a
+//     fatal error with a message saying which, never a hang and never a heap fallback.
+//   - A job's result must not depend on which worker ran it or when (D26): parallel
+//     reductions write per-batch partial results and combine them in batch order
+//     (JobRange::batch), never in completion order.
+//   - Jobs that touch SDL or windows run on the main thread (run_on_main).
+//
+// Exports: jobs has no sources yet, so no generated ge/jobs/api.h. The implementation
+// adds GE_JOBS_API (D13) to every function declared here.
+
+#include <atomic>
+#include <type_traits>
+
+#include "ge/base/Compiler.h"
+#include "ge/base/NonCopyable.h"
+#include "ge/base/Result.h"
+#include "ge/base/Span.h"
+#include "ge/base/Types.h"
+
+namespace ge::jobs {
+
+// --- Setup --------------------------------------------------------------------------------
+
+struct JobsDesc {
+    // Worker threads besides the main thread, which takes part (F6.2). 0: one per usable
+    // logical CPU minus one, from os::cpu_topology().parallelism() (a container's CPU
+    // quota included). A cvar overrides it once F3.11 exists.
+    u32 workers = 0;
+
+    // Fiber pool (F6.3). Stack sizes are what a normal build needs; sanitizer builds
+    // enlarge them (os::FiberDesc). Each job picks small or large (JobOptions::stack).
+    u32 small_fibers = 128;
+    usize small_stack = 64 * usize{1024};
+    u32 large_fibers = 16;
+    usize large_stack = 512 * usize{1024};
+
+    // Job slots: each worker's deque and the shared injection queue hold this many.
+    // Queued jobs beyond it are a fatal error.
+    u32 queue_capacity = 4096;
+
+    // Hybrid CPUs (F5.13): high-priority jobs prefer performance cores, efficiency
+    // cores take normal and low priority first (F6.2).
+    bool prefer_performance_cores = true;
+    // One worker per logical CPU, pinned. Off by default: the OS balances better
+    // when other programs run.
+    bool pin_workers = false;
+};
+
+// On the main thread, after os::initialize(). Starts the workers, creates the fiber
+// pool and makes the calling code a fiber that only the main thread resumes. Fails
+// with out_of_memory or the OS's code when threads or stacks can't be created, after
+// undoing what it did.
+Result<void> initialize(const JobsDesc& desc = {}) noexcept;
+
+// On the main thread, outside any job, after every Counter has reached 0. Runs the
+// jobs still queued, joins the workers and frees the stacks; asserts that
+// MemoryTag::jobs holds no bytes afterwards (F6.13).
+void shutdown() noexcept;
+
+[[nodiscard]] bool is_initialized() noexcept;
+[[nodiscard]] u32 worker_count() noexcept;  // without the main thread
+
+// --- Jobs ---------------------------------------------------------------------------------
+
+enum class Priority : u8 {
+    high,    // this frame's work; checked first on every pop and steal
+    normal,  // the default
+    low,     // streaming and background work
+};
+
+enum class JobStack : u8 {
+    small,  // JobsDesc::small_stack (64 KiB)
+    large,  // JobsDesc::large_stack (512 KiB), for deep recursion or big locals
+};
+
+struct JobOptions {
+    Priority priority = Priority::normal;
+    JobStack stack = JobStack::small;
+};
+
+using JobEntry = void (*)(void* data);
+
+// A job as a function and a pointer. data must stay valid until the job has run
+// (wait on its counter first).
+struct JobDecl {
+    JobEntry entry = nullptr;  // required
+    void* data = nullptr;
+    JobOptions options;
+};
+
+// Tracks a group of jobs: run() adds one per job before any of them can start, and
+// each job takes one away when it returns. Owned by the caller (a local, a member):
+// no pool and no allocation per batch. It must outlive its jobs and its waiters;
+// Debug and Development assert in the destructor that it is at 0 with no waiter.
+// Aligned to 128 bytes because every worker that finishes a job writes it (jobs/KT.md,
+// Gotchas).
+class alignas(GE_FALSE_SHARING_SIZE) Counter : NonMovable {
+public:
+    constexpr Counter() noexcept = default;
+    ~Counter();
+
+    // Work that is not a job (an I/O completion, F6.10): add() before it starts,
+    // done() when it ends. done() resumes the waiters whose target is reached.
+    void add(u32 count = 1) noexcept;
+    void done(u32 count = 1) noexcept;
+
+    // A snapshot; it may change right after.
+    [[nodiscard]] u32 value() const noexcept { return m_value.load(std::memory_order_acquire); }
+
+private:
+    std::atomic<u32> m_value{0};
+    std::atomic<u32> m_lock{0};  // guards m_waiters
+    void* m_waiters = nullptr;   // parked fibers, each with its target
+};
+
+// Queues jobs; returns at once. counter (optional) goes up by jobs.size() before any
+// job can start. Any engine thread or job may call it, after initialize().
+void run(Span<const JobDecl> jobs, Counter* counter = nullptr) noexcept;
+void run(const JobDecl& job, Counter* counter = nullptr) noexcept;
+
+// A lambda as a job. Its capture is copied into the job's queue slot: at most
+// kInlineCaptureBytes, trivially copyable (no Array or other owner by value; capture
+// by reference or pointer and keep the data alive until the counter drops). No
+// destructor runs.
+inline constexpr usize kInlineCaptureBytes = 48;
+
+template <class Fn>
+    requires std::is_invocable_v<const Fn&>
+void run(const Fn& fn, Counter* counter = nullptr, const JobOptions& options = {}) noexcept;
+
+// Until counter's value is at most target. In a job, and on the main thread, the
+// fiber parks and the thread runs other jobs; the main thread's code always resumes
+// on the main thread, a job's on any worker. On any other engine thread (the I/O
+// thread) the thread sleeps on the futex.
+void wait(Counter& counter, u32 target = 0) noexcept;
+
+// Runs jobs and waits for them; the calling thread runs some of them itself.
+void run_and_wait(Span<const JobDecl> jobs) noexcept;
+
+// --- Data-parallel loops ------------------------------------------------------------------
+
+// One batch of a parallel_for: items [begin, end) and the batch's index, for
+// per-batch partial results (D26).
+struct JobRange {
+    u32 begin = 0;
+    u32 end = 0;
+    u32 batch = 0;
+};
+
+[[nodiscard]] constexpr u32 batch_count(u32 count, u32 batch_size) noexcept
+{
+    return batch_size == 0 ? 0 : (count + batch_size - 1) / batch_size;
+}
+
+// Calls fn once per batch of batch_size items, on several workers at once, and
+// returns when every batch has run. The calling thread takes batches too. fn may
+// capture anything by reference: it is never copied. Each call gets its own range,
+// so fn must be safe to call concurrently.
+template <class Fn>
+    requires std::is_invocable_v<const Fn&, JobRange>
+void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority = Priority::high) noexcept;
+
+// --- Main-thread jobs (F6.7) --------------------------------------------------------------
+
+// Queues a job that runs on the main thread, never migrating: SDL, windows, the
+// render device. It runs when the main thread waits, or at the next run_main_jobs().
+void run_on_main(const JobDecl& job, Counter* counter = nullptr) noexcept;
+
+template <class Fn>
+    requires std::is_invocable_v<const Fn&>
+void run_on_main(const Fn& fn, Counter* counter = nullptr) noexcept;
+
+// On the main thread: runs the main-thread jobs queued so far. The frame loop calls
+// it once per frame, so they run even in a frame that never waits.
+void run_main_jobs() noexcept;
+
+// --- Fiber-safe lock (F6.8) ---------------------------------------------------------------
+
+// A lock that may be held across wait(): a job that finds it taken spins briefly,
+// then parks its fiber instead of blocking the worker. Not recursive; the job that
+// locks unlocks, possibly on another thread. Outside jobs, use os::Mutex.
+class Mutex : NonMovable {
+public:
+    constexpr Mutex() noexcept = default;
+
+    void lock() noexcept;
+    [[nodiscard]] bool try_lock() noexcept;
+    void unlock() noexcept;
+
+private:
+    std::atomic<u32> m_state{0};  // unlocked, locked, locked with waiters
+    void* m_waiters = nullptr;
+};
+
+class ScopedLock : NonMovable {
+public:
+    explicit ScopedLock(Mutex& mutex) noexcept : m_mutex(mutex) { m_mutex.lock(); }
+    ~ScopedLock() { m_mutex.unlock(); }
+
+private:
+    Mutex& m_mutex;
+};
+
+// --- Implementation of the templates -------------------------------------------------------
+
+namespace detail {
+
+using InlineInvoke = void (*)(const void* capture);
+
+// Copies size bytes of capture into a queue slot (on the main thread's queue if
+// on_main), with invoke to call it.
+void run_inline(InlineInvoke invoke, const void* capture, usize size, const JobOptions& options, Counter* counter,
+                bool on_main) noexcept;
+
+using RangeInvoke = void (*)(const void* fn, JobRange range);
+void parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const void* fn, Priority priority) noexcept;
+
+template <class Fn>
+void invoke_inline(const void* capture)
+{
+    (*static_cast<const Fn*>(capture))();
+}
+
+template <class Fn>
+void invoke_range(const void* fn, JobRange range)
+{
+    (*static_cast<const Fn*>(fn))(range);
+}
+
+template <class Fn>
+constexpr void check_inline_capture() noexcept
+{
+    static_assert(sizeof(Fn) <= kInlineCaptureBytes,
+                  "a job's capture is at most 48 bytes: capture a pointer to the data instead");
+    static_assert(alignof(Fn) <= 16, "a job's capture must not need more than 16-byte alignment");
+    static_assert(std::is_trivially_copyable_v<Fn> && std::is_trivially_destructible_v<Fn>,
+                  "a job's capture is copied as bytes and never destroyed: capture references or pointers, "
+                  "not owners such as Array");
+}
+
+}  // namespace detail
+
+template <class Fn>
+    requires std::is_invocable_v<const Fn&>
+void run(const Fn& fn, Counter* counter, const JobOptions& options) noexcept
+{
+    detail::check_inline_capture<Fn>();
+    detail::run_inline(&detail::invoke_inline<Fn>, &fn, sizeof(Fn), options, counter, false);
+}
+
+template <class Fn>
+    requires std::is_invocable_v<const Fn&>
+void run_on_main(const Fn& fn, Counter* counter) noexcept
+{
+    detail::check_inline_capture<Fn>();
+    detail::run_inline(&detail::invoke_inline<Fn>, &fn, sizeof(Fn), JobOptions{}, counter, true);
+}
+
+template <class Fn>
+    requires std::is_invocable_v<const Fn&, JobRange>
+void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority) noexcept
+{
+    detail::parallel_for(count, batch_size, &detail::invoke_range<Fn>, &fn, priority);
+}
+
+}  // namespace ge::jobs
