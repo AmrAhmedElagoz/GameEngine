@@ -87,14 +87,18 @@ private:
 };
 
 // The writer thread, as os runs it.
+std::thread writer_thread()
+{
+    return std::thread([] {
+        ge::on_thread_start("log writer");
+        ge::run_log_writer();
+        ge::on_thread_exit();
+    });
+}
+
 class Writer {
 public:
-    Writer()
-        : m_thread([] {
-              ge::on_thread_start("log writer");
-              ge::run_log_writer();
-              ge::on_thread_exit();
-          })
+    Writer() : m_thread(writer_thread())
     {
         while (!ge::log_writer_running()) {
             std::this_thread::yield();
@@ -363,6 +367,35 @@ TEST_CASE("the writer stops and starts again; rings of exited threads are freed"
     }  // stopping writes what is left
     CHECK(capture.count() == 300);
     CHECK_FALSE(ge::log_writer_running());
+}
+
+TEST_CASE("a stop that comes before the writer starts is kept; the stop after it is done is not")
+{
+    Capture capture;
+    for (int i = 0; i < 100; ++i) {
+        // Even rounds stop before the thread exists; odd rounds stop right after
+        // creating it, anywhere from before the writer starts to while it runs.
+        const bool stop_first = i % 2 == 0;
+        if (stop_first) {
+            ge::stop_log_writer();
+        }
+        std::thread thread = writer_thread();
+        if (!stop_first) {
+            ge::stop_log_writer();
+        }
+        thread.join();  // hangs if the stop was lost
+        REQUIRE_FALSE(ge::log_writer_running());
+    }
+    GE_LOG(test_log, info, "no writer");  // straight to the sinks
+    CHECK(capture.count() == 1);
+
+    // The last writer took its stop with it: the next one keeps running.
+    const Writer writer;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(ge::log_writer_running());
+    GE_LOG(test_log, info, "with a writer");
+    ge::flush_log();
+    CHECK(capture.count() == 2);
 }
 
 namespace {

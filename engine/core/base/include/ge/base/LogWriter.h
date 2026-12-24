@@ -36,6 +36,9 @@ GE_BASE_API void run_log_writer() noexcept;
 // Asks the writer to finish; then join its thread. Call it after every other
 // engine thread has stopped logging (os::shutdown does): a message logged while
 // the writer stops can stay in its ring until that thread exits.
+// A stop that comes before the writer thread reaches run_log_writer() is kept:
+// the writer writes what is logged and returns at once. So a stop with no writer
+// at all also carries over to the next writer; stop only a writer you started.
 GE_BASE_API void stop_log_writer() noexcept;
 // True from the start of run_log_writer() until it stops.
 [[nodiscard]] GE_BASE_API bool log_writer_running() noexcept;

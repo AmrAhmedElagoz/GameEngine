@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstring>
 
+#include "common/Sanitizers.h"
 #include "ge/base/Compiler.h"
 #include "stack/StackTraceDetail.h"
 
@@ -77,7 +78,10 @@ bool is_executable(const link_map* map)
 // The GNU build ID, from the module's notes in memory: plain reads, no system call.
 // _dl_find_object's mapping range is no help in finding the program headers: for the
 // executable it can start at the code segment, past the ELF header.
-u8 read_build_id(const link_map* map, u8* out)
+// GE_OS_NO_ASAN: the notes are the loader's mapping of the file. In ASan builds an
+// instrumented note (SDL3's .note.dlopen) has poisoned padding after it, which the walk
+// reads as note headers; the build ID note itself is the linker's, never poisoned.
+GE_OS_NO_ASAN u8 read_build_id(const link_map* map, u8* out)
 {
     const u64 bias = map->l_addr;
     const Elf64_Phdr* segments = nullptr;

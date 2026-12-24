@@ -717,7 +717,9 @@ void run_log_writer() noexcept
         const std::scoped_lock lock(g_registry_mutex);
         already_running = g_writer_running.load(std::memory_order_relaxed);
         if (!already_running) {
-            g_stop_requested.store(false, std::memory_order_relaxed);
+            // A stop already requested stays: os may stop the writer before its
+            // thread gets here, and clearing the request would lose that stop (the
+            // join would never return). The writer clears it when it finishes.
             g_writer_running.store(true, std::memory_order_release);
         }
     }
@@ -745,6 +747,7 @@ void run_log_writer() noexcept
         // still this thread's to empty and free.
         const std::scoped_lock lock(g_registry_mutex);
         g_writer_running.store(false, std::memory_order_release);
+        g_stop_requested.store(false, std::memory_order_relaxed);  // this stop is done
         for (std::atomic<LogRing*>& slot : g_rings) {
             LogRing* ring = slot.load(std::memory_order_relaxed);
             if (ring != nullptr && ring->retired.load(std::memory_order_acquire)) {
