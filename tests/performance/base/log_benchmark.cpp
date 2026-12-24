@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "ge/base/Log.h"
+#include "ge/base/LogWriter.h"
 #include "ge/base/ThreadHooks.h"
 #include "ge/base/Types.h"
 #include "ge/os/Futex.h"

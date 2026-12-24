@@ -2,12 +2,13 @@
 
 // What FrameAlloc's inline path reads (F2.4). See ge/base/Allocator.h. The rest of a
 // thread's frame arena (its chunks and buffers) is private to base
-// (src/memory/FrameArena.h).
-
-#include <atomic>
+// (src/memory/FrameArena.h). No <atomic> here: Allocator.h includes this header and
+// must stay within its front-end budget (plan 2.2), so g_frame_index is a plain u64
+// accessed only through relaxed_load (and std::atomic_ref in FrameArena.cpp).
 
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
+#include "ge/base/detail/RelaxedAtomic.h"
 
 namespace ge::detail {
 
@@ -19,8 +20,9 @@ struct FrameArenaHot {
     u64 frame = 0;           // the frame the active buffer belongs to
 };
 
-// The current frame (advance_frame()). Read relaxed: work for a new frame reaches
-// other threads through the job system, whose hand-off orders it after the increment.
-extern GE_BASE_API std::atomic<u64> g_frame_index;
+// The current frame (advance_frame()). Atomic, but a plain u64: read it only with
+// relaxed_load. Read relaxed: work for a new frame reaches other threads through the
+// job system, whose hand-off orders it after the increment.
+extern GE_BASE_API u64 g_frame_index;
 
 }  // namespace ge::detail

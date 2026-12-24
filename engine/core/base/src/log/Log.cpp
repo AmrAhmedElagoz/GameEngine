@@ -21,6 +21,7 @@
 
 #include "log/LogInternal.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Bits.h"
 #include "ge/base/FiberContext.h"
+#include "ge/base/LogWriter.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Utility.h"
 
@@ -73,10 +75,10 @@ constexpr usize kMaxEntry = align_up(sizeof(EntryHeader) + kMaxText + 1, usize{8
 static_assert(kRingCapacity % 8 == 0 && kMaxEntry * 8 <= kRingCapacity, "a ring holds several of the largest entries");
 
 struct LogRing {
-    alignas(GE_CACHE_LINE) std::atomic<u64> write_pos{0};     // written by the producer
-    u64 cached_read_pos = 0;                                  // the producer's last look at read_pos
-    alignas(GE_CACHE_LINE) std::atomic<u64> read_pos{0};      // written by the consumer
-    alignas(GE_CACHE_LINE) std::atomic<bool> retired{false};  // the thread exited; the writer frees the ring
+    alignas(GE_FALSE_SHARING_SIZE) std::atomic<u64> write_pos{0};     // written by the producer
+    u64 cached_read_pos = 0;                                          // the producer's last look at read_pos
+    alignas(GE_FALSE_SHARING_SIZE) std::atomic<u64> read_pos{0};      // written by the consumer
+    alignas(GE_FALSE_SHARING_SIZE) std::atomic<bool> retired{false};  // the thread exited; the writer frees the ring
     char thread_name[kThreadNameCapacity] = {};
     alignas(8) unsigned char data[kRingCapacity];
 };

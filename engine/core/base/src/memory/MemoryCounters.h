@@ -19,10 +19,12 @@ struct TagCounter {
 
 // One slot. One writer at a time (the thread running the slot's context), so it
 // counts with a relaxed load and store, never a locked instruction; readers load.
-// A cache line of its own (or more), so two threads never write one line.
-struct alignas(GE_CACHE_LINE) MemoryCounters {
+// GE_FALSE_SHARING_SIZE apart (a 128-byte line pair, or more), so two threads never
+// write the same line or the two halves of one prefetched pair.
+struct alignas(GE_FALSE_SHARING_SIZE) MemoryCounters {
     TagCounter tags[kMemoryTagCount];
 };
+static_assert(sizeof(MemoryCounters) % GE_FALSE_SHARING_SIZE == 0);
 
 // Counts without a slot: atomic adds into the shared bucket.
 GE_NOINLINE void count_memory_shared(MemoryTag tag, i64 bytes, i64 blocks) noexcept;

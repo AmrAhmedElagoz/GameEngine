@@ -282,7 +282,7 @@ inline constexpr u32 kFramesInFlight = 2;
 GE_BASE_API u64 advance_frame() noexcept;
 [[nodiscard]] inline u64 current_frame() noexcept
 {
-    return detail::g_frame_index.load(std::memory_order_relaxed);
+    return detail::relaxed_load(detail::g_frame_index);
 }
 
 namespace detail {
@@ -295,7 +295,7 @@ namespace detail {
     FiberContext* context = current_fiber_context();
     if (context != nullptr) [[likely]] {
         FrameArenaHot* arena = context->frame_arena;
-        if (arena != nullptr && arena->frame == g_frame_index.load(std::memory_order_relaxed)) [[likely]] {
+        if (arena != nullptr && arena->frame == relaxed_load(g_frame_index)) [[likely]] {
             char* block = align_up(arena->cursor, align);
             if (block <= arena->limit && size <= static_cast<usize>(arena->limit - block)) [[likely]] {
                 arena->cursor = block + size;
@@ -316,7 +316,7 @@ namespace detail {
     static_cast<void>(old_size);
     FiberContext* context = current_fiber_context();
     FrameArenaHot* arena = context != nullptr ? context->frame_arena : nullptr;
-    if (arena == nullptr || ptr != arena->last || arena->frame != g_frame_index.load(std::memory_order_relaxed)) {
+    if (arena == nullptr || ptr != arena->last || arena->frame != relaxed_load(g_frame_index)) {
         return false;
     }
     char* block = static_cast<char*>(ptr);

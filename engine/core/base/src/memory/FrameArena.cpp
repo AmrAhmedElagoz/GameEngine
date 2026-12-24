@@ -2,6 +2,7 @@
 
 #include "memory/FrameArena.h"
 
+#include <atomic>
 #include <cstddef>
 #include <new>
 
@@ -15,7 +16,8 @@
 
 namespace ge::detail {
 
-constinit std::atomic<u64> g_frame_index{0};
+// A plain u64 (see detail/FrameArena.h); std::atomic_ref needs it 8-byte aligned.
+alignas(std::atomic_ref<u64>::required_alignment) constinit u64 g_frame_index = 0;
 
 // A chunk's header; its data follows. 16 bytes, so the data keeps the heap block's
 // 16-byte alignment.
@@ -129,7 +131,7 @@ void* frame_allocate_slow(usize size, usize align) noexcept
 {
     GE_ASSERT(size > 0 && has_single_bit(align), "FrameAlloc::allocate({}, {})", size, align);
     FrameArena& arena = frame_calling_arena();
-    const u64 frame = g_frame_index.load(std::memory_order_relaxed);
+    const u64 frame = relaxed_load(g_frame_index);
     if (!arena.started || arena.frame != frame) {
         frame_begin_buffer(arena, frame);
     }
@@ -164,7 +166,7 @@ bool frame_try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept
 {
     FiberContext* context = current_fiber_context();
     FrameArenaHot* arena = context != nullptr ? context->frame_arena : nullptr;
-    if (arena == nullptr || ptr != arena->last || arena->frame != g_frame_index.load(std::memory_order_relaxed)) {
+    if (arena == nullptr || ptr != arena->last || arena->frame != relaxed_load(g_frame_index)) {
         return false;
     }
     char* block = static_cast<char*>(ptr);
@@ -198,7 +200,7 @@ namespace ge {
 
 u64 advance_frame() noexcept
 {
-    return detail::g_frame_index.fetch_add(1, std::memory_order_relaxed) + 1;
+    return std::atomic_ref<u64>(detail::g_frame_index).fetch_add(1, std::memory_order_relaxed) + 1;
 }
 
 }  // namespace ge

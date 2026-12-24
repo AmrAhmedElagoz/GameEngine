@@ -44,9 +44,16 @@
 #    error "Unsupported CPU: the engine targets x86-64 (D10)"
 #endif
 
-// Cache line size of every supported x86-64 CPU. Use it to keep data written by
-// different threads apart: alignas(GE_CACHE_LINE).
+// Cache line size of every supported x86-64 CPU. Use it for layout: data that
+// should fit in one line, or start on one.
 #define GE_CACHE_LINE 64
+
+// How far apart to keep data written by different threads: alignas(GE_FALSE_SHARING_SIZE).
+// Intel's L2 spatial prefetcher fetches cache lines in 128-byte-aligned pairs, so two
+// threads writing neighboring 64-byte lines still slow each other down. Not
+// std::hardware_destructive_interference_size: libstdc++ and MSVC say 64, and GCC
+// warns when it is used in a header (-Winterference-size).
+#define GE_FALSE_SHARING_SIZE 128
 
 // --- Inlining -----------------------------------------------------------------------
 // GE_FORCEINLINE inlines even in Debug (Clang and GCC honor always_inline at -O0;

@@ -17,6 +17,7 @@
 
 #include "ge/base/Assert.h"
 #include "ge/base/Log.h"
+#include "ge/base/LogWriter.h"
 #include "ge/base/ThreadHooks.h"
 #include "ge/test/DeathTest.h"
 
