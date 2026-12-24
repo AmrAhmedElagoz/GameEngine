@@ -150,6 +150,18 @@ if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
         INTERPROCEDURAL_OPTIMIZATION_PROFILE OFF
         INTERPROCEDURAL_OPTIMIZATION_SHIPPING OFF)
 endif()
+# GCC 12 warns falsely in src/profile/sample-profile.c, in every configuration
+# (-Wstringop-overflow: "__atomic_load_8 writing 8 bytes into a region of size 0").
+# mi_heap_set_profiler() loads heap->profiler after mi_heap_handle_is_valid(),
+# which lets a null heap through only if _mi_heap_invalid() returns true; that
+# function always returns false, but it is in another file, so GCC assumes the
+# null path. Off for that file only. The file is compiled even with MI_PROFILE=0,
+# and the engine doesn't use mimalloc's profiler. Out of GCC's LTO (above), the
+# warning cannot come back at a link.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties("${mimalloc_dir}/src/profile/sample-profile.c"
+        TARGET_DIRECTORY mimalloc-static PROPERTIES COMPILE_OPTIONS -Wno-stringop-overflow)
+endif()
 add_library(ge3p::mimalloc ALIAS mimalloc-static)
 
 # --- Tracy (F1.5, R17) -----------------------------------------------------------
