@@ -11,7 +11,9 @@
 # each job shows the hits.
 #
 # Still missing from F0.4: the cross-OS checksum job (needs F7.3), which the nightly
-# v2 build then runs too. Self-hosted reference runners (D17) come later and never
+# v2 build then runs too. Still missing from F0.8: comparing the instruction counts
+# with a committed baseline (tests/performance/baselines/linux-clang-profile.json),
+# which waits for the first baseline taken from this workflow's own artifact. Self-hosted reference runners (D17) come later and never
 # run builds from forks.
 #
 # Toolchain versions come from cmake/toolchain.json; the job fails if the
@@ -104,6 +106,14 @@ jobs:
           # D2: GCC 12 is the compatibility compiler and its libstdc++ is the one Clang uses.
           update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 100
           update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 100
+
+      # F0.8 (D17): the instruction counts run under valgrind's callgrind. Installed
+      # before the build: the benchmark harness compiles in callgrind's client
+      # requests only when valgrind's header is there. Nothing else in the build
+      # looks for it (mimalloc only with MI_TRACK=VALGRIND, which is off).
+      - name: Install valgrind (instruction counts)
+        if: matrix.preset == 'linux-clang' && matrix.config == 'Profile'
+        run: DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends valgrind
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -232,6 +242,26 @@ jobs:
       # test instead of holding the runner (tests/build sets 120 s for SDE).
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
+
+      # F0.8 (D17): instructions per operation of every benchmark that is not
+      # nightly-only, under callgrind (about 2 s). Counts, unlike timings, are the same
+      # on any runner to about 1 %, so a pull request can be checked against them. The
+      # baseline must come from this artifact: the counts depend on the standard
+      # library, and this container's libstdc++ 12 is not a developer machine's.
+      - name: Instruction counts
+        id: instructions
+        if: matrix.preset == 'linux-clang' && matrix.config == 'Profile'
+        run: |
+          python3 scripts/bench.py run --instructions \
+            --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }} --out ins.json
+
+      - name: Upload the instruction counts
+        if: ${{ !cancelled() && steps.instructions.conclusion != 'skipped' && hashFiles('ins.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instructions-${{ matrix.preset }}-${{ matrix.config }}
+          path: ins.json
+          if-no-files-found: error
 
       # F5.8, plan 2.1: the bare fiber switch, for the M1 backend decision. Profile is
       # the configuration budgets are measured in. The numbers go to this step's log and
@@ -531,21 +561,28 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
-      # F5.7: the only real Windows the lock benchmark runs on. Mutex became an SRWLOCK
-      # here from these numbers; now the step shows what the call through os costs and
-      # how SpinLock compares. The numbers go to this step's log; they never fail the
-      # job, because a shared runner's timings are noisy.
-      - name: Lock benchmark (Mutex against SRWLOCK)
+      # The only real Windows the os benchmarks run on (Wine cannot pin a thread).
+      # F5.7, the lock benchmark: Mutex became an SRWLOCK here from these numbers; now
+      # it shows what the call through os costs and how SpinLock compares. F5.8, the
+      # fiber switch, for the backend decision. Windows Profile is built only nightly,
+      # and Shipping has the same code generation (D21). The numbers go to this step's
+      # log and to an artifact; they never fail the job, because a shared runner's
+      # timings are noisy.
+      - name: os benchmarks (locks, fiber switch)
+        id: os-benchmarks
         if: matrix.config == 'Shipping'
-        run: build/${{ matrix.preset }}/tests/performance/Shipping/ge_bench_os_locks.exe
+        run: >-
+          python scripts/bench.py run --only os_locks os_fiber
+          --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }} --out bench-os.json
         continue-on-error: true
 
-      # F5.8: the fiber switch on real Windows, for the M1 backend decision. Windows
-      # Profile is built only nightly, and Shipping has the same code generation (D21).
-      - name: Fiber switch benchmark
-        if: matrix.config == 'Shipping'
-        run: build/${{ matrix.preset }}/tests/performance/Shipping/ge_bench_os_fiber.exe
-        continue-on-error: true
+      - name: Upload the os benchmark results
+        if: ${{ !cancelled() && steps.os-benchmarks.conclusion != 'skipped' && hashFiles('bench-os.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-os-${{ matrix.preset }}-${{ matrix.config }}
+          path: bench-os.json
+          if-no-files-found: error
 
       - name: Stop the compiler cache
         if: ${{ !cancelled() && steps.build.conclusion != 'skipped' }}
