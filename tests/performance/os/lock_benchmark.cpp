@@ -53,8 +53,8 @@ struct NativeLock {
 #endif
 
 // Smaller in a smoke run; set in main().
-u32 kRuns = 11;
-std::chrono::milliseconds kRunTime{40};
+u32 g_runs = 11;
+std::chrono::milliseconds g_run_time{40};
 
 ge::bench::Session* g_session = nullptr;
 
@@ -121,7 +121,7 @@ f64 run_once(u32 thread_count, const Case& what)
     }
     const auto start = std::chrono::steady_clock::now();
     go.store(true, std::memory_order_release);
-    std::this_thread::sleep_for(kRunTime);
+    std::this_thread::sleep_for(g_run_time);
     stop.store(true);
     for (std::thread& thread : threads) {
         thread.join();
@@ -148,7 +148,7 @@ void compare(const Case& what, u32 thread_count)
     std::vector<f64> ours;
     std::vector<f64> native;
     std::vector<f64> spin;
-    for (u32 i = 0; i < kRuns; ++i) {  // taking turns, so that a slow moment hits all of them
+    for (u32 i = 0; i < g_runs; ++i) {  // taking turns, so that a slow moment hits all of them
         ours.push_back(run_once<ge::os::Mutex>(thread_count, what));
         native.push_back(run_once<NativeLock>(thread_count, what));
         spin.push_back(run_once<ge::os::SpinLock>(thread_count, what));
@@ -175,8 +175,8 @@ int main(int argc, char** argv)
     ge::bench::Session session(
         argc, argv, {.name = "os_locks", .title = "Mutex against the OS's lock", .pin = ge::bench::Pin::none});
     g_session = &session;
-    kRuns = session.pick(11u, 1u);
-    kRunTime = session.pick(std::chrono::milliseconds{40}, std::chrono::milliseconds{1});
+    g_runs = session.pick(11u, 1u);
+    g_run_time = session.pick(std::chrono::milliseconds{40}, std::chrono::milliseconds{1});
 
     const u32 cpus = std::max(1u, std::thread::hardware_concurrency());
     std::printf("ns per lock + unlock, %u logical CPUs. ratio: Mutex / %s, below 1 is better\n\n", cpus, kNativeName);

@@ -39,11 +39,11 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // Smaller in a smoke run; set in main().
-int kRuns = 7;
-int kDisabledCalls = 100'000'000;
-int kBursts = 2000;
+int g_runs = 7;
+int g_disabled_calls = 100'000'000;
+int g_bursts = 2000;
 constexpr int kBurstSize = 400;  // about 80 bytes per entry: well inside a 64 KiB ring
-int kThreadedBursts = 500;
+int g_threaded_bursts = 500;
 
 ge::bench::Session* g_session = nullptr;
 constexpr int kThreadCounts[] = {1, 2, 4, 8, 16};
@@ -60,16 +60,16 @@ double ns_since(Clock::time_point start, double count)
 double disabled_run()
 {
     const Clock::time_point start = Clock::now();
-    for (int i = 0; i < kDisabledCalls; ++i) {
+    for (int i = 0; i < g_disabled_calls; ++i) {
         GE_LOG(bench, debug, "frame {} value {}", i, 3.5);
     }
-    return ns_since(start, kDisabledCalls);
+    return ns_since(start, g_disabled_calls);
 }
 
 double enabled_run()
 {
     double total_ns = 0;
-    for (int burst = 0; burst < kBursts; ++burst) {
+    for (int burst = 0; burst < g_bursts; ++burst) {
         const Clock::time_point start = Clock::now();
         for (int i = 0; i < kBurstSize; ++i) {
             GE_LOG(bench, info, "frame {} value {}", i, 3.5);
@@ -77,7 +77,7 @@ double enabled_run()
         total_ns += std::chrono::duration<double, std::nano>(Clock::now() - start).count();
         ge::flush_log();  // not timed
     }
-    return total_ns / (static_cast<double>(kBursts) * kBurstSize);
+    return total_ns / (static_cast<double>(g_bursts) * kBurstSize);
 }
 
 // All threads wait until the last one arrives. Spins (yielding), so a burst
@@ -118,7 +118,7 @@ std::vector<double> threaded_run(int threads)
             const std::string name = "bench " + std::to_string(t);
             ge::on_thread_start(name.c_str());
             double total_ns = 0;
-            for (int burst = 0; burst < kThreadedBursts; ++burst) {
+            for (int burst = 0; burst < g_threaded_bursts; ++burst) {
                 barrier.arrive_and_wait();
                 const Clock::time_point start = Clock::now();
                 for (int i = 0; i < kBurstSize; ++i) {
@@ -130,7 +130,7 @@ std::vector<double> threaded_run(int threads)
                     ge::flush_log();  // not timed; the others wait at the next barrier
                 }
             }
-            per_thread[static_cast<std::size_t>(t)] = total_ns / (static_cast<double>(kThreadedBursts) * kBurstSize);
+            per_thread[static_cast<std::size_t>(t)] = total_ns / (static_cast<double>(g_threaded_bursts) * kBurstSize);
             ge::on_thread_exit();
         });
     }
@@ -165,10 +165,10 @@ int main(int argc, char** argv)
     ge::bench::Session session(argc, argv,
                                {.name = "base_log", .title = "logging, caller side", .pin = ge::bench::Pin::none});
     g_session = &session;
-    kRuns = session.pick(7, 1);
-    kDisabledCalls = session.pick(100'000'000, 10'000);
-    kBursts = session.pick(2000, 5);
-    kThreadedBursts = session.pick(500, 2);
+    g_runs = session.pick(7, 1);
+    g_disabled_calls = session.pick(100'000'000, 10'000);
+    g_bursts = session.pick(2000, 5);
+    g_threaded_bursts = session.pick(500, 2);
 
     ge::set_log_console_enabled(false);
     ge::LogSink sink;
@@ -193,7 +193,7 @@ int main(int argc, char** argv)
     std::thread bench([&] {
         ge::bench::pin_this_thread();
         ge::on_thread_start("bench");
-        for (int run = 0; run < kRuns; ++run) {
+        for (int run = 0; run < g_runs; ++run) {
             disabled.push_back(disabled_run());
             enabled.push_back(enabled_run());
         }
@@ -205,7 +205,7 @@ int main(int argc, char** argv)
     // slowest thread.
     std::vector<std::vector<double>> median_thread(std::size(kThreadCounts));
     std::vector<std::vector<double>> slowest_thread(std::size(kThreadCounts));
-    for (int run = 0; run < kRuns; ++run) {
+    for (int run = 0; run < g_runs; ++run) {
         for (std::size_t i = 0; i < std::size(kThreadCounts); ++i) {
             const std::vector<double> per_thread = threaded_run(kThreadCounts[i]);
             median_thread[i].push_back(per_thread[per_thread.size() / 2]);

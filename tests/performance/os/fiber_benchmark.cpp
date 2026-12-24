@@ -40,9 +40,11 @@ using ge::os::switch_fiber;
 
 namespace {
 
+constexpr u32 kFullRuns = 11;  // runs in a timing run; measure() keeps that many results
+
 // Smaller in a smoke run; set in main().
-u32 kRuns = 11;
-std::chrono::milliseconds kRunTime{50};
+u32 g_runs = kFullRuns;
+std::chrono::milliseconds g_run_time{50};
 constexpr u32 kSwitchesPerCheck = 10'000;  // between two looks at the clock
 constexpr u32 kMaxRing = 512;
 constexpr u32 kRingSizes[] = {2, 4, 8, 16, 32, 64, 128, 256, 512};
@@ -91,7 +93,7 @@ struct Ring {
 
 using Clock = std::chrono::steady_clock;
 
-// Runs round() until kRunTime has passed; returns ns per switch. Integer math only
+// Runs round() until g_run_time has passed; returns ns per switch. Integer math only
 // until the clock stops: a floating-point operation sets MXCSR's "inexact" flag, which
 // would change the case being measured.
 template <typename Round>
@@ -102,7 +104,7 @@ f64 time_run(Round&& round, u32 switches_per_round, u32 thread_mxcsr)
     _mm_setcsr(thread_mxcsr);
     const Clock::time_point start = Clock::now();
     Clock::time_point now = start;
-    while (now - start < kRunTime) {
+    while (now - start < g_run_time) {
         for (u32 i = 0; i < rounds_per_check; ++i) {
             round();
         }
@@ -123,13 +125,13 @@ struct Result {
 template <typename Round>
 Result measure(Round&& round, u32 switches_per_round, u32 thread_mxcsr)
 {
-    f64 runs[11];
+    f64 runs[kFullRuns];
     time_run(round, switches_per_round, thread_mxcsr);  // warm up: caches, branch predictors, clocks
-    for (u32 i = 0; i < kRuns; ++i) {
+    for (u32 i = 0; i < g_runs; ++i) {
         runs[i] = time_run(round, switches_per_round, thread_mxcsr);
     }
-    std::sort(runs, runs + kRuns);
-    return {runs[kRuns / 2], runs[0], runs[kRuns - 1]};
+    std::sort(runs, runs + g_runs);
+    return {runs[g_runs / 2], runs[0], runs[g_runs - 1]};
 }
 
 ge::bench::Session* g_session = nullptr;
@@ -213,8 +215,8 @@ int main(int argc, char** argv)
 {
     ge::bench::Session session(argc, argv, {.name = "os_fiber", .title = "the bare fiber switch"});
     g_session = &session;
-    kRuns = session.pick(11u, 1u);
-    kRunTime = session.pick(std::chrono::milliseconds{50}, std::chrono::milliseconds{1});
+    g_runs = session.pick(kFullRuns, 1u);
+    g_run_time = session.pick(std::chrono::milliseconds{50}, std::chrono::milliseconds{1});
 
     std::printf("Fiber switch, backend %s\n", ge::os::fiber_backend_name());
     std::printf("  fibers keep their own MXCSR: %s\n", fibers_keep_their_own_mxcsr() ? "yes" : "no");
