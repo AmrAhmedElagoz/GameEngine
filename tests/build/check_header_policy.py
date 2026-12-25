@@ -21,8 +21,11 @@ ALLOWED_SYSTEM = {
     "cstddef", "cstdint", "cstring", "type_traits", "new", "initializer_list",
     "limits", "atomic", "fmt/base.h", "tracy/TracyC.h",
 }
-# Opt-in heavy headers (D19) and what each may add; none yet.
-OPT_IN = {}
+# Opt-in heavy headers (D19) and what each may add. HashMap.h (F3.3, D6) is included
+# only where a hash container is used, never by another public base header.
+OPT_IN = {
+    "ge/base/HashMap.h": {"ankerl/unordered_dense.h", "algorithm", "concepts", "utility"},
+}
 OS_MACROS = re.compile(
     r"\b(_WIN32|_WIN64|__CYGWIN__|__linux__|__linux|__unix__|__unix|__APPLE__|__MACH__|"
     r"__ANDROID__|__FreeBSD__|__gnu_linux__|GE_PLATFORM_[A-Z_]+)\b")

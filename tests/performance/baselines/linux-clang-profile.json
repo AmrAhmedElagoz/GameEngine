@@ -2,9 +2,9 @@
   "schema": 1,
   "mode": "instructions",
   "config": "Profile",
-  "commit": null,
-  "date": "2026-12-25T03:51:54+00:00",
-  "host": "30ae5d40a547",
+  "commit": "6763e79ce00312f1901b614eb9b6dbda12f47e5b",
+  "date": "2026-12-25T06:48:44+00:00",
+  "host": "520aed4d83af",
   "benchmarks": [
     {
       "benchmark": "base_array",
@@ -24,39 +24,39 @@
       "results": [
         {
           "name": "push 16 std",
-          "value": 63.60822,
+          "value": 63.60507,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 100000,
-          "instructions": 6360822
+          "instructions": 6360507
         },
         {
           "name": "push 16 ge",
-          "value": 17.59194,
+          "value": 17.59014,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 100000,
-          "instructions": 1759194
+          "instructions": 1759014
         },
         {
           "name": "push 1024 std",
-          "value": 9.72449863079897,
+          "value": 9.724025451030927,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 99328,
-          "instructions": 965915
+          "instructions": 965868
         },
         {
           "name": "push 1024 ge",
-          "value": 8.374083843427835,
+          "value": 8.372271665592784,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 99328,
-          "instructions": 831781
+          "instructions": 831601
         },
         {
           "name": "push 2^20 std",
@@ -105,12 +105,327 @@
         },
         {
           "name": "push moved ge",
-          "value": 40.10606892903646,
+          "value": 40.104532877604164,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 98304,
-          "instructions": 3942587
+          "instructions": 3942436
+        }
+      ]
+    },
+    {
+      "benchmark": "base_containers",
+      "title": "RingBuffer, BitArray, IntrusiveList against std",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "ring fifo std",
+          "value": 22.570022583007812,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 1479149
+        },
+        {
+          "name": "ring fifo ge",
+          "value": 23.00030517578125,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 1507348
+        },
+        {
+          "name": "ring push std",
+          "value": 12.776626586914062,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 837329
+        },
+        {
+          "name": "ring push ge",
+          "value": 13.931549072265625,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 913018
+        },
+        {
+          "name": "ring iterate std",
+          "value": 7.03155517578125,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 460820
+        },
+        {
+          "name": "ring iterate ge",
+          "value": 4.3131561279296875,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 65536,
+          "instructions": 282667
+        },
+        {
+          "name": "bits set std",
+          "value": 6.3129119873046875,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 131072,
+          "instructions": 827446
+        },
+        {
+          "name": "bits set ge",
+          "value": 6.156654357910156,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 131072,
+          "instructions": 806965
+        },
+        {
+          "name": "bits count std",
+          "value": 16.00002384185791,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 16777241
+        },
+        {
+          "name": "bits count ge",
+          "value": 0.0381317138671875,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 39984
+        },
+        {
+          "name": "bits scan std",
+          "value": 17.37508773803711,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 18219100
+        },
+        {
+          "name": "bits scan ge",
+          "value": 0.24721527099609375,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 259224
+        },
+        {
+          "name": "list cycle std",
+          "value": 169.2296734052835,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 16809245
+        },
+        {
+          "name": "list cycle ge",
+          "value": 16.264819587628867,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 1615552
+        },
+        {
+          "name": "list iterate std",
+          "value": 4.009896504510309,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 398295
+        },
+        {
+          "name": "list iterate ge",
+          "value": 4.009896504510309,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 398295
+        }
+      ]
+    },
+    {
+      "benchmark": "base_hash",
+      "title": "ge::hash against std and unordered_dense",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "int std",
+          "value": 0.47278712951030927,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 46961
+        },
+        {
+          "name": "int dense",
+          "value": 4.778461259664948,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 474635
+        },
+        {
+          "name": "int ge",
+          "value": 4.778461259664948,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 474635
+        },
+        {
+          "name": "bytes 8 std",
+          "value": 42.00012,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 4200012
+        },
+        {
+          "name": "bytes 8 dense",
+          "value": 21.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 2100013
+        },
+        {
+          "name": "bytes 8 ge",
+          "value": 24.00014,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 2400014
+        },
+        {
+          "name": "bytes 32 std",
+          "value": 78.00012,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 7800012
+        },
+        {
+          "name": "bytes 32 dense",
+          "value": 30.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 3000013
+        },
+        {
+          "name": "bytes 32 ge",
+          "value": 37.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 3700013
+        },
+        {
+          "name": "bytes 256 std",
+          "value": 414.00012,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 41400012
+        },
+        {
+          "name": "bytes 256 dense",
+          "value": 161.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 16100013
+        },
+        {
+          "name": "bytes 256 ge",
+          "value": 170.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 17000013
+        },
+        {
+          "name": "bytes 4096 std",
+          "value": 6174.00012,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 617400012
+        },
+        {
+          "name": "bytes 4096 dense",
+          "value": 1881.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 188100013
+        },
+        {
+          "name": "bytes 4096 ge",
+          "value": 1886.00013,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 188600013
         }
       ]
     },
@@ -132,30 +447,30 @@
       "results": [
         {
           "name": "raw",
-          "value": 41.7333984375,
+          "value": 41.66640625,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 427350
+          "instructions": 426664
         },
         {
           "name": "slot",
-          "value": 97.50283203125,
+          "value": 97.43251953125,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 998429
+          "instructions": 997709
         },
         {
           "name": "new",
-          "value": 131.5111328125,
+          "value": 131.4404296875,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 1346674
+          "instructions": 1345950
         },
         {
           "name": "frame",
@@ -177,12 +492,12 @@
         },
         {
           "name": "bucket",
-          "value": 112.724609375,
+          "value": 112.7587890625,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 1154300
+          "instructions": 1154650
         }
       ]
     },
@@ -231,12 +546,12 @@
       "results": [
         {
           "name": "off",
-          "value": 6.687,
+          "value": 6.695,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10000,
-          "instructions": 66870
+          "instructions": 66950
         },
         {
           "name": "zone",
