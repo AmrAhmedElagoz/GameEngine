@@ -1,5 +1,4 @@
-// The doctest main() linked into every unit-test binary (cmake/GETesting.cmake).
-// Minimal harness by stream A; F0.7 (stream C) owns and extends it.
+// The doctest main() linked into every unit-test binary (F0.7, cmake/GETesting.cmake).
 //   - records the running test case, so a death test can run it again in a
 //     child process (ge/test/DeathTest.h);
 //   - in a death-test child, switches asserts to death-test mode (D5);
