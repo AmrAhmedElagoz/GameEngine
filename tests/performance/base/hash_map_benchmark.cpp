@@ -160,7 +160,13 @@ int main(int argc, char** argv)
     std::printf("ns per operation (nanobench, median of 11 epochs)\n");
     std::printf("%-15s %9s %9s %9s %9s  %s\n", "", "std", "dense", "ge", "ge/dense", "budget: find ge/dense <= 1.03");
 
+    // A quick run (smoke, instruction counts) skips 2^20: filling four maps of it took
+    // 40 s as a TSan Debug smoke test, and its instructions per lookup are the 1024
+    // case's (37.1); only its timing, from memory, is new.
     for (const usize count : {usize{1024}, usize{1} << 20}) {
+        if (count > 1024 && session.quick()) {
+            continue;
+        }
         const std::vector<u64> keys = random_keys(count, 1);
         const std::vector<u64> hits = reordered(keys);
         const std::vector<u64> misses = random_keys(count, 2);

@@ -74,7 +74,12 @@ TEST_CASE("HashMap: an empty map never allocates")
     CHECK(!map.contains(1));
     CHECK(!map.erase(1));
     HashMap<u64, int, CountingHeap> moved(ge::move(map));
+#if !defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0
+    // Not with MSVC's standard library in Debug (iterator debugging on): there every
+    // std::vector, the backend's value container too, allocates a tracking proxy
+    // when it is built, through the policy. HeapScope still sees it freed.
     CHECK(heap.table.empty());
+#endif
 }
 
 TEST_CASE("HashMap: insert, emplace, insert_or_assign, operator[], find, erase")
@@ -111,7 +116,7 @@ TEST_CASE("HashMap: insert, emplace, insert_or_assign, operator[], find, erase")
 TEST_CASE("HashMap: many elements, erasing half, growth from a reservation")
 {
     HashMap<u64, u64> map;
-    constexpr u64 kCount = 100000;
+    constexpr u64 kCount = 10000;  // 100000 took 3 s under TSan Debug, and over 120 s under SDE
     for (u64 i = 0; i < kCount; ++i) {
         REQUIRE(map.insert(i * 7919, i));
     }
