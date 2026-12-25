@@ -99,6 +99,52 @@ if(GE_SCCACHE)
     set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
 endif()
 
+# F0.10 (D25): precompiled headers for the unit-test binaries: doctest, {fmt} and
+# the heavy standard headers most test files include (ge_add_test(),
+# GETesting.cmake; ge_precompiled_headers(), GEModule.cmake). Engine modules have
+# none. Local builds only: off when the CI variable is set, and GE_SCCACHE turns
+# every precompiled header off anyway (above). CI's builds without them catch a
+# test file that forgot an include the precompiled header gave it.
+if(DEFINED ENV{CI})
+    set(ge_pch_default OFF)
+else()
+    set(ge_pch_default ON)
+endif()
+option(GE_PRECOMPILED_HEADERS "Precompiled headers for the test binaries (local builds)" ${ge_pch_default})
+
+# Every precompiled header (the tests', and SDL's own): Clang records each input
+# header's modification time and refuses the precompiled header when one differs.
+# A package upgrade (Ubuntu's daily unattended upgrades reinstall libc's headers)
+# gives a header an older time than the precompiled header, so Ninja does not
+# rebuild it, and every compile that uses it fails. With this flag Clang compares
+# the content when the time differs; only a header whose content changed still
+# fails (delete the build's cmake_pch.*.pch files then; cmake/KT.md, Gotchas).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_DISABLE_PRECOMPILE_HEADERS)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fpch-validate-input-files-content>")
+    else()
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fpch-validate-input-files-content>")
+    endif()
+endif()
+
+# F0.10 (D25): Clang and clang-cl write a -ftime-trace file (<object>.json) next to
+# every object file, for scripts/build_report.py. Off by default: the traces cost
+# about as much disk as the objects. A cached compile (GE_SCCACHE) writes no trace.
+option(GE_TIME_TRACE "Write a -ftime-trace file next to every object (Clang)" OFF)
+if(GE_TIME_TRACE)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        message(FATAL_ERROR "GE_TIME_TRACE needs Clang or clang-cl (-ftime-trace); this is ${CMAKE_CXX_COMPILER_ID}")
+    endif()
+    if(GE_SCCACHE)
+        message(WARNING "GE_TIME_TRACE with GE_SCCACHE: compiles served from the cache write no trace")
+    endif()
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ftime-trace>")
+    else()
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ftime-trace>")
+    endif()
+endif()
+
 # F1.5: Tracy is built with TRACY_ON_DEMAND; turn this on to capture startup.
 option(GE_TRACY_CAPTURE_STARTUP "Tracy collects from process start (no TRACY_ON_DEMAND)" OFF)
 

@@ -14,6 +14,10 @@ set_target_properties(ge_bench_support PROPERTIES FOLDER "tests/performance")
 # F3.1: Array against std::vector.
 ge_add_benchmark(base array SOURCES base/array_benchmark.cpp)
 
+# F3.2: RingBuffer, BitArray and IntrusiveList against std::deque, std::vector<bool>
+# and std::list.
+ge_add_benchmark(base containers SOURCES base/containers_benchmark.cpp)
+
 # F2.2, F2.3: the heap path with tag counting, against raw mimalloc where the build
 # links mimalloc statically (the same copy ge_base uses).
 ge_add_benchmark(base heap SOURCES base/heap_benchmark.cpp)
