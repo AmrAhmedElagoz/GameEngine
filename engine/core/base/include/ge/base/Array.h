@@ -151,12 +151,12 @@ public:
     {
         if (GE_UNLIKELY(m_size == m_capacity)) {
             const Growth growth = start_growth(m_alloc, m_data, m_size, m_capacity, 1);
-            T* slot = ::new (detail::InPlace{}, growth.data + m_size) T(ge::forward<Args>(args)...);
+            T* slot = ::new (detail::InPlace{}, static_cast<void*>(growth.data + m_size)) T(ge::forward<Args>(args)...);
             adopt(growth);
             ++m_size;
             return *slot;
         }
-        T* slot = ::new (detail::InPlace{}, m_data + m_size) T(ge::forward<Args>(args)...);
+        T* slot = ::new (detail::InPlace{}, static_cast<void*>(m_data + m_size)) T(ge::forward<Args>(args)...);
         ++m_size;
         return *slot;
     }
@@ -185,7 +185,7 @@ public:
             if (!try_grow_in_place(capacity)) {
                 // One pass into the new block: no shift.
                 const Block block = allocate_block(m_alloc, capacity);
-                ::new (detail::InPlace{}, block.data + index) T(ge::move(value));
+                ::new (detail::InPlace{}, static_cast<void*>(block.data + index)) T(ge::move(value));
                 detail::relocate(block.data, m_data, index);
                 detail::relocate(block.data + index + 1, m_data + index, m_size - index);
                 replace_block(block);
@@ -194,7 +194,7 @@ public:
             }
         }
         detail::relocate_overlapping(m_data + index + 1, m_data + index, m_size - index);
-        T* slot = ::new (detail::InPlace{}, m_data + index) T(ge::move(value));
+        T* slot = ::new (detail::InPlace{}, static_cast<void*>(m_data + index)) T(ge::move(value));
         ++m_size;
         return *slot;
     }
@@ -263,7 +263,7 @@ public:
     {
         resize_with(new_size, [](T* slot, usize count) noexcept {
             for (T* const last = slot + count; slot != last; ++slot) {
-                ::new (detail::InPlace{}, slot) T();
+                ::new (detail::InPlace{}, static_cast<void*>(slot)) T();
             }
         });
     }
@@ -272,7 +272,7 @@ public:
     {
         resize_with(new_size, [&](T* slot, usize count) noexcept {
             for (T* const last = slot + count; slot != last; ++slot) {
-                ::new (detail::InPlace{}, slot) T(value);
+                ::new (detail::InPlace{}, static_cast<void*>(slot)) T(value);
             }
         });
     }
@@ -296,7 +296,7 @@ public:
             release();
             return;
         }
-        if (!m_alloc.can_transfer(m_data)) {
+        if (!m_alloc.can_transfer(static_cast<const void*>(m_data))) {
             return;
         }
         const Block block = allocate_block(m_alloc, m_size);
@@ -387,7 +387,8 @@ private:
             capacity_overflow();
         }
         const usize target = next_capacity(capacity, size + count);
-        if (data != nullptr && alloc.try_grow_in_place(data, capacity * sizeof(T), target * sizeof(T))) {
+        if (data != nullptr
+            && alloc.try_grow_in_place(static_cast<void*>(data), capacity * sizeof(T), target * sizeof(T))) {
             return {data, target, false};
         }
         const Block block = allocate_block(alloc, target);
@@ -397,7 +398,7 @@ private:
     {
         detail::relocate(to, from, size);
         if (from != nullptr) {
-            alloc.deallocate(from, capacity * sizeof(T));
+            alloc.deallocate(static_cast<void*>(from), capacity * sizeof(T));
         }
     }
     // Takes the grown block, moving the elements first if it is a new one.
@@ -412,7 +413,8 @@ private:
 
     [[nodiscard]] bool try_grow_in_place(usize capacity) noexcept
     {
-        if (m_data != nullptr && m_alloc.try_grow_in_place(m_data, m_capacity * sizeof(T), capacity * sizeof(T))) {
+        if (m_data != nullptr
+            && m_alloc.try_grow_in_place(static_cast<void*>(m_data), m_capacity * sizeof(T), capacity * sizeof(T))) {
             m_capacity = capacity;
             return true;
         }
@@ -423,7 +425,7 @@ private:
     void replace_block(const Block& block) noexcept
     {
         if (m_data != nullptr) {
-            m_alloc.deallocate(m_data, m_capacity * sizeof(T));
+            m_alloc.deallocate(static_cast<void*>(m_data), m_capacity * sizeof(T));
         }
         m_data = block.data;
         m_capacity = block.capacity;
@@ -477,7 +479,7 @@ private:
         if (other.m_data == nullptr) {
             return;
         }
-        if (other.m_alloc.can_transfer(other.m_data)) {
+        if (other.m_alloc.can_transfer(static_cast<const void*>(other.m_data))) {
             m_data = other.m_data;
             m_size = other.m_size;
             m_capacity = other.m_capacity;
@@ -489,7 +491,7 @@ private:
                 m_size = other.m_size;
                 m_capacity = block.capacity;
             }
-            other.m_alloc.deallocate(other.m_data, other.m_capacity * sizeof(T));
+            other.m_alloc.deallocate(static_cast<void*>(other.m_data), other.m_capacity * sizeof(T));
         }
         other.m_data = nullptr;
         other.m_size = 0;
@@ -501,7 +503,7 @@ private:
     {
         detail::destroy(m_data, m_size);
         if (m_data != nullptr) {
-            m_alloc.deallocate(m_data, m_capacity * sizeof(T));
+            m_alloc.deallocate(static_cast<void*>(m_data), m_capacity * sizeof(T));
         }
         m_data = nullptr;
         m_size = 0;

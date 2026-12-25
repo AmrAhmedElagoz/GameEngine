@@ -217,7 +217,7 @@ private:
                 table[i] = nullptr;
             }
             if (m_pages != nullptr) {
-                m_alloc.deallocate(m_pages, m_page_count * sizeof(u32*));
+                m_alloc.deallocate(static_cast<void*>(m_pages), m_page_count * sizeof(u32*));
             }
             m_pages = table;
             m_page_count = count;
@@ -272,7 +272,7 @@ private:
             }
         }
         if (m_pages != nullptr) {
-            m_alloc.deallocate(m_pages, m_page_count * sizeof(u32*));
+            m_alloc.deallocate(static_cast<void*>(m_pages), m_page_count * sizeof(u32*));
         }
         if (m_dense != nullptr) {
             m_alloc.deallocate(m_dense, m_capacity * sizeof(u32));

@@ -358,7 +358,7 @@ private:
         Base m_it{};
     };
 
-    explicit HashMap(const Table& table) noexcept : m_table(table) {}
+    explicit HashMap(Table table) noexcept : m_table(ge::move(table)) {}
 
     template <class It>
     [[nodiscard]] V* value_of(It it) noexcept
@@ -486,7 +486,7 @@ public:
     };
 
 private:
-    explicit HashSet(const Table& table) noexcept : m_table(table) {}
+    explicit HashSet(Table table) noexcept : m_table(ge::move(table)) {}
 
     Table m_table;
 };
