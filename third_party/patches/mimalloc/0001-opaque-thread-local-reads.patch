@@ -1,0 +1,66 @@
+Engine patch for mimalloc v3.7.2 (third_party/deps.lock), applied by
+scripts/deps.py after the fetch, before the patched tree is hashed.
+
+Why: the engine inlines mimalloc's allocation fast path into its callers (Clang
+ThinLTO), and a job's fiber can move to another thread at any wait(). mimalloc
+reads two kinds of thread-local state there:
+  - the thread pointer, with a plain (non-volatile) asm that a compiler may
+    merge with an earlier read, even across a call;
+  - the default thread heap, a plain thread_local whose address a compiler may
+    compute once and reuse after a call.
+Either would make a moved fiber use the old thread's heap. On x86-64 Linux with
+GCC or Clang this patch makes the thread-pointer read volatile and does each heap
+read in one asm volatile statement (initial-exec access through %fs), the same
+technique as the engine's per-fiber accessor (base, F1.6). Other targets are
+unchanged: Windows reads through __readgsqword, volatile in Clang and MSVC.
+
+Checked by tests/unit/base/heap_migration_test.cpp and build.binary_policy.
+Reapply (and re-check) on every mimalloc upgrade: python3 scripts/deps.py pin.
+
+diff --git a/include/mimalloc/prim/prim-tls.h b/include/mimalloc/prim/prim-tls.h
+index 108fff3..0c83b80 100644
+--- a/include/mimalloc/prim/prim-tls.h
++++ b/include/mimalloc/prim/prim-tls.h
+@@ -140,7 +140,7 @@ static inline void** mi_prim_thread_pointer(void) {
+     #elif (MI_SIZE_SIZE==4)
+     __asm__ ("movl %%fs:0, %0" : "=r" (tcb) : : );  // x32 ABI
+     #else
+-    __asm__ ("movq %%fs:0, %0" : "=r" (tcb) : : );  // x86_64 Linux, BSD uses FS
++    __asm__ volatile ("movq %%fs:0, %0" : "=r" (tcb) : : );  // x86_64 Linux, BSD uses FS (volatile: a fiber may have moved threads since the last read)
+     #endif
+     return tcb;
+   }
+@@ -314,6 +314,25 @@ static inline mi_theap_t* __mi_theap_empty(void) {
+ extern mi_decl_hidden mi_decl_thread mi_ptr_signed(mi_theap_t) __mi_theap_default;  // default theap to allocate from
+ extern mi_decl_hidden mi_decl_thread mi_ptr_signed(mi_theap_t) __mi_theap_cached;   // theap from the last used heap
+ 
++#if defined(__x86_64__) && defined(__GNUC__) && !defined(__APPLE__) && (MI_SIZE_SIZE==8) && !MI_PAC
++// Engine patch (third_party/patches/mimalloc): a fiber can move to another thread
++// between two allocations in one function. A plain thread-local read lets the
++// compiler (LTO) reuse an address computed before the switch; one asm volatile
++// statement that does the whole initial-exec access cannot be merged or reused.
++static inline mi_ptr_signed(mi_theap_t) mi_prim_theap_default_raw(void) {
++  mi_ptr_signed(mi_theap_t) theap;
++  __asm__ volatile ("movq __mi_theap_default@gottpoff(%%rip), %0\n\t"
++                    "movq %%fs:(%0), %0" : "=r" (theap));
++  return theap;
++}
++
++static inline mi_ptr_signed(mi_theap_t) mi_prim_theap_cached_raw(void) {
++  mi_ptr_signed(mi_theap_t) theap;
++  __asm__ volatile ("movq __mi_theap_cached@gottpoff(%%rip), %0\n\t"
++                    "movq %%fs:(%0), %0" : "=r" (theap));
++  return theap;
++}
++#else
+ static inline mi_ptr_signed(mi_theap_t) mi_prim_theap_default_raw(void) {
+   return __mi_theap_default;
+ }
+@@ -321,6 +340,7 @@ static inline mi_ptr_signed(mi_theap_t) mi_prim_theap_default_raw(void) {
+ static inline mi_ptr_signed(mi_theap_t) mi_prim_theap_cached_raw(void) {
+   return __mi_theap_cached;
+ }
++#endif
+ 
+ #elif MI_TLS_MODEL_PTHREADS
+ #if !MI_USE_PTHREADS

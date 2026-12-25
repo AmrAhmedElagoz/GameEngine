@@ -83,14 +83,15 @@ namespace detail {
 
 // The engine heap behind HeapAlloc. Counts each block against tag (F2.2).
 //
-// Never inlined, in any configuration. mimalloc reads its thread-local heap on every
-// call; inlined into a job, that read could be computed once and reused after the job
-// moved to another thread (the F1.6 problem, where base's accessor cannot help), and
-// mi_free would take the old thread's id for the new one's. A call keeps both inside
-// these functions. It also gives Profile the same code as Shipping (D21): with
-// counting and the Tracy check inside, ThinLTO inlined them in Shipping only.
-[[nodiscard]] GE_NOINLINE GE_BASE_API void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept;
-GE_NOINLINE GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
+// heap_allocate and heap_deallocate are inlined into their callers by LTO, and
+// mimalloc's fast path with them (with Clang, in Profile and Shipping alike: their
+// definitions are always_inline, src/memory/Heap.cpp). That is safe in a job that moves to another thread
+// at wait() only because mimalloc's thread-local reads are patched to be opaque
+// (third_party/patches/mimalloc; checked by build.binary_policy and
+// heap_migration_test.cpp), like base's own accessor (F1.6). heap_try_grow stays out
+// of line: it is rare, and inlining it gains nothing.
+[[nodiscard]] GE_BASE_API void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept;
+GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 [[nodiscard]] GE_NOINLINE GE_BASE_API bool heap_try_grow(void* ptr, usize old_size, usize new_size,
                                                          MemoryTag tag) noexcept;
 

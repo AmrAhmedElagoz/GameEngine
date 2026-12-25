@@ -20,6 +20,7 @@
 #    include <windows.h>
 #    define GE_TEST_FIBERS 1
 #elif GE_TEST_HAS_FCONTEXT
+#    include "test_fcontext.h"
 #    define GE_TEST_FIBERS 1
 #else
 #    define GE_TEST_FIBERS 0
@@ -93,16 +94,6 @@ void run_migration(FiberContext& on_a, FiberContext& on_b, Migration& m, FiberCo
 }
 
 #    else  // fcontext
-
-extern "C" {
-using fcontext_t = void*;
-struct transfer_t {
-    fcontext_t fctx;
-    void* data;
-};
-transfer_t jump_fcontext(fcontext_t to, void* data);
-fcontext_t make_fcontext(void* stack_top, std::size_t size, void (*entry)(transfer_t));
-}
 
 void fcontext_entry(transfer_t t)
 {

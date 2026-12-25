@@ -2,7 +2,8 @@
 #
 # scripts/deps.py fetches each "fetched" entry of third_party/deps.lock into
 # third_party/_src/<name>/, verifies its tree hash and writes a stamp file
-# (.ge-dep.json) with the commit and hash. Configure only compares that stamp
+# (.ge-dep.json) with the commit and hashes (upstream, and patched if the entry has
+# patches). Configure only compares that stamp
 # with the lock: a missing or outdated dependency stops the configure step with
 # the command to run. Nothing reaches the network here.
 
@@ -25,6 +26,11 @@ function(ge_dep_source_dir name out_var)
             string(JSON commit GET "${lock}" dependencies ${i} commit)
             string(JSON tree GET "${lock}" dependencies ${i} tree_sha256)
             string(JSON version GET "${lock}" dependencies ${i} version)
+            # Only entries with patches have it; the tree on disk is the patched one.
+            string(JSON patched ERROR_VARIABLE no_patches GET "${lock}" dependencies ${i} patched_tree_sha256)
+            if(no_patches)
+                set(patched "")
+            endif()
         endif()
     endforeach()
     if(NOT commit)
@@ -41,7 +47,11 @@ function(ge_dep_source_dir name out_var)
     file(READ "${stamp_file}" stamp)
     string(JSON stamp_commit GET "${stamp}" commit)
     string(JSON stamp_tree GET "${stamp}" tree_sha256)
-    if(NOT stamp_commit STREQUAL commit OR NOT stamp_tree STREQUAL tree)
+    string(JSON stamp_patched ERROR_VARIABLE stamp_unpatched GET "${stamp}" patched_tree_sha256)
+    if(stamp_unpatched)
+        set(stamp_patched "")
+    endif()
+    if(NOT stamp_commit STREQUAL commit OR NOT stamp_tree STREQUAL tree OR NOT stamp_patched STREQUAL patched)
         message(FATAL_ERROR "GE: dependency '${name}' on disk is not the version in deps.lock "
             "(${version}, ${commit}). ${fix}")
     endif()

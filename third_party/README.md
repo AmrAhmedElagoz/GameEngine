@@ -38,6 +38,18 @@ after verifying a fetch, and stops with the command to run if a dependency is
 missing or outdated. Upgrade a library in its own PR, with the lock, the notices
 and a dated entry in `cmake/KT.md`.
 
+### Patched fetched dependencies
+
+A fetched entry may list `patch_files`: unified diffs under `third_party/patches/<name>/`,
+applied in order with `git apply` after the upstream tree is verified. Its
+`tree_sha256` stays the upstream tree's hash; `patched_tree_sha256` is the hash of
+what lands in `_src/<name>/`, which `verify`, the stamp and configure check. Each
+patch starts with a text header saying why it exists and what checks it. To add or
+change a patch, edit the file and run `deps.py pin <name>` with the same `--repo` and
+`--ref`: it refetches, applies the patches and writes both hashes. On an upgrade,
+`pin` stops if a patch no longer applies. Today: mimalloc
+(`patches/mimalloc/0001-opaque-thread-local-reads.patch`, `engine/core/base/KT.md`).
+
 ## Linux build packages
 
 SDL3 needs the X11 and Wayland development headers; configure stops if either

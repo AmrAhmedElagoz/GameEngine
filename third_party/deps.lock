@@ -118,9 +118,13 @@
       "repo": "https://github.com/microsoft/mimalloc.git",
       "commit": "d152301e379fd5040408a9a1f60b4b0db9811ab4",
       "tree_sha256": "4a22f8178b5fc0d12c37bf4be78c4c486ae390bc4dd3cfb2b2427b811e76da65",
+      "patch_files": [
+        "patches/mimalloc/0001-opaque-thread-local-reads.patch"
+      ],
+      "patched_tree_sha256": "c1c32f43a848e9e7555007cf9d2d0cb650680e53fbd901177a3e2d1bc1d315ea",
       "spdx": "MIT",
       "owner_module": "ge_base",
-      "used_for": "general allocator backend of HeapAlloc (D20); never overrides malloc (R14)",
+      "used_for": "general allocator backend of HeapAlloc (D20); never overrides malloc (R14); patched so its thread-local reads stay correct when a fiber moves threads",
       "license_files": [
         "LICENSE"
       ]

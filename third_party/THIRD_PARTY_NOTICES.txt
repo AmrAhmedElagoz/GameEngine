@@ -687,6 +687,7 @@ That's all there is to it!
 ==============================================================================
 mimalloc v3.7.2 (MIT)
 https://github.com/microsoft/mimalloc.git @ d152301e379fd5040408a9a1f60b4b0db9811ab4
+Modified by the engine: third_party/patches/mimalloc/0001-opaque-thread-local-reads.patch
 ==============================================================================
 
 MIT License
