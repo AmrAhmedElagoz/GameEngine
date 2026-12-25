@@ -1,0 +1,262 @@
+{
+  "schema": 1,
+  "mode": "instructions",
+  "config": "Profile",
+  "commit": null,
+  "date": "2026-12-25T03:51:54+00:00",
+  "host": "30ae5d40a547",
+  "benchmarks": [
+    {
+      "benchmark": "base_array",
+      "title": "Array against std::vector",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "push 16 std",
+          "value": 63.60822,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 6360822
+        },
+        {
+          "name": "push 16 ge",
+          "value": 17.59194,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 1759194
+        },
+        {
+          "name": "push 1024 std",
+          "value": 9.72449863079897,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 965915
+        },
+        {
+          "name": "push 1024 ge",
+          "value": 8.374083843427835,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99328,
+          "instructions": 831781
+        },
+        {
+          "name": "push 2^20 std",
+          "value": 8.349287033081055,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 8754862
+        },
+        {
+          "name": "push 2^20 ge",
+          "value": 7.349552154541016,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 7706564
+        },
+        {
+          "name": "iterate 2^20 std",
+          "value": 0.2187957763671875,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 229424
+        },
+        {
+          "name": "iterate 2^20 ge",
+          "value": 0.2187957763671875,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 1048576,
+          "instructions": 229424
+        },
+        {
+          "name": "push moved std",
+          "value": 26.697865804036457,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 98304,
+          "instructions": 2624507
+        },
+        {
+          "name": "push moved ge",
+          "value": 40.10606892903646,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 98304,
+          "instructions": 3942587
+        }
+      ]
+    },
+    {
+      "benchmark": "base_heap",
+      "title": "the heap, frame and stack allocators",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "raw",
+          "value": 41.7333984375,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 427350
+        },
+        {
+          "name": "slot",
+          "value": 97.50283203125,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 998429
+        },
+        {
+          "name": "new",
+          "value": 131.5111328125,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 1346674
+        },
+        {
+          "name": "frame",
+          "value": 24.44501953125,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 250317
+        },
+        {
+          "name": "stack",
+          "value": 15.35380859375,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 157223
+        },
+        {
+          "name": "bucket",
+          "value": 112.724609375,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10240,
+          "instructions": 1154300
+        }
+      ]
+    },
+    {
+      "benchmark": "base_log",
+      "title": "logging, caller side",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "disabled",
+          "value": 6.00076,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 600076
+        }
+      ]
+    },
+    {
+      "benchmark": "base_profile",
+      "title": "Tracy markers",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "off",
+          "value": 6.687,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10000,
+          "instructions": 66870
+        },
+        {
+          "name": "zone",
+          "value": 36.0192,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10000,
+          "instructions": 360192
+        },
+        {
+          "name": "memory",
+          "value": 11.0193,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 10000,
+          "instructions": 110193
+        }
+      ]
+    }
+  ]
+}

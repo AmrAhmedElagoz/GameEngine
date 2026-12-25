@@ -78,7 +78,9 @@ def git_commit():
                                capture_output=True, text=True, check=True).stdout.strip()
         return out.stdout.strip() + ("+dirty" if dirty else "")
     except (OSError, subprocess.CalledProcessError):
-        return None
+        # In CI's containers git refuses the checkout (another user owns it) unless a
+        # step marked it safe; GitHub Actions names the commit in GITHUB_SHA anyway.
+        return os.environ.get("GITHUB_SHA") or None
 
 
 # --- run --------------------------------------------------------------------------------
