@@ -199,11 +199,16 @@ TEST_CASE("totals stay exact while many threads allocate, free and exit, and oth
     const MemoryTagStats before = ge::memory_tag_stats(MemoryTag::jobs);
     constexpr int kThreads = 8;
     constexpr int kRounds = 5000;
+    // A worker stops after its churn, still registered and holding blocks, until the
+    // main thread has read once more. Without this stop, slow runs (TSan, SDE) saw
+    // every worker finish before the first read, and nothing was read concurrently.
+    std::atomic<int> churning{kThreads};
+    std::atomic<bool> may_exit{false};
     std::atomic<int> running{kThreads};
     std::vector<std::thread> threads;
     threads.reserve(kThreads);
     for (int t = 0; t < kThreads; ++t) {
-        threads.emplace_back([t, &running] {
+        threads.emplace_back([t, &churning, &may_exit, &running] {
             ge::on_thread_start("churn");
             void* held[8] = {};
             for (int round = 0; round < kRounds; ++round) {
@@ -214,6 +219,10 @@ TEST_CASE("totals stay exact while many threads allocate, free and exit, and oth
                 }
                 held[index] = JobsHeap{}.allocate(size, 16);
             }
+            churning.fetch_sub(1, std::memory_order_release);
+            while (!may_exit.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
             for (int round = kRounds - 8; round < kRounds; ++round) {
                 JobsHeap{}.deallocate(held[static_cast<usize>(round % 8)],
                                       16 + static_cast<usize>((round * 7 + t) % 200));
@@ -223,15 +232,17 @@ TEST_CASE("totals stay exact while many threads allocate, free and exit, and oth
         });
     }
     // Reads while they run: whatever they see, it must not crash or race (TSan).
-    int reads = 0;
+    while (churning.load(std::memory_order_acquire) != 0) {
+        static_cast<void>(ge::memory_stats());  // as many as fit in the churn
+    }
+    static_cast<void>(ge::memory_stats());  // always runs: every worker is live and holds blocks
+    may_exit.store(true, std::memory_order_release);
     while (running.load(std::memory_order_acquire) != 0) {
-        static_cast<void>(ge::memory_stats());
-        ++reads;
+        static_cast<void>(ge::memory_stats());  // while they free and exit
     }
     for (std::thread& thread : threads) {
         thread.join();
     }
-    CHECK(reads > 0);
     CHECK(same(ge::memory_tag_stats(MemoryTag::jobs), before));
 }
 
