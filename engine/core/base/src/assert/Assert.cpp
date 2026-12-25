@@ -23,7 +23,9 @@ std::atomic_flag g_reporting = ATOMIC_FLAG_INIT;
 // A failure inside the failure path (e.g. in a hook) must not recurse.
 thread_local bool t_in_failure = false;
 
+#if GE_ENABLE_ASSERTS
 constexpr usize kMessageCapacity = 1024;
+#endif
 constexpr usize kReportCapacity = 2048;
 
 // A fixed buffer that never allocates; text past the end is cut.
@@ -65,6 +67,9 @@ void write_text(LogLevel level, const Text& text) noexcept
     detail::log_write_report(level, text.data, text.size);
 }
 
+// Profile and Shipping keep only what fatal_error needs: the assert and ensure
+// failure paths exist where the checks do (Assert.h).
+#if GE_ENABLE_ASSERTS
 // "GE_ASSERT failed: index < size\n  at file:42\n  index 5 out of range 3\n"
 Text format_report(const char* macro, const char* outcome, const char* expression, const char* file, int line,
                    const char* message)
@@ -85,6 +90,7 @@ Text format_report(const char* macro, const char* outcome, const char* expressio
     }
     return text;
 }
+#endif  // GE_ENABLE_ASSERTS
 
 // Stops: kAssertExitCode in death-test mode, otherwise after the debugger hook,
 // abort() (the crash handler runs).
@@ -126,6 +132,7 @@ void enter_failure() noexcept
     }
 }
 
+#if GE_ENABLE_ASSERTS
 [[noreturn]] void fail(const detail::AssertSite& site, const char* message) noexcept
 {
     enter_failure();
@@ -161,6 +168,7 @@ bool report_ensure(detail::EnsureSite& site, const char* message) noexcept
     }
     return false;
 }
+#endif  // GE_ENABLE_ASSERTS
 
 }  // namespace
 
@@ -181,6 +189,7 @@ EnsureHandler set_ensure_handler(EnsureHandler handler) noexcept
 
 namespace detail {
 
+#if GE_ENABLE_ASSERTS
 void assert_failed(const AssertSite& site) noexcept
 {
     fail(site, nullptr);
@@ -192,6 +201,7 @@ void assert_failed_message(const AssertSite& site, fmt::string_view format, fmt:
     format_message(message, format, args);
     fail(site, message);
 }
+#endif  // GE_ENABLE_ASSERTS
 
 void fatal_error(const char* text) noexcept
 {
@@ -208,6 +218,7 @@ void stop_after_fatal_log() noexcept
     finish();
 }
 
+#if GE_ENABLE_ASSERTS
 bool ensure_failed(EnsureSite& site) noexcept
 {
     return report_ensure(site, nullptr);
@@ -219,6 +230,7 @@ bool ensure_failed_message(EnsureSite& site, fmt::string_view format, fmt::forma
     format_message(message, format, args);
     return report_ensure(site, message);
 }
+#endif  // GE_ENABLE_ASSERTS
 
 }  // namespace detail
 }  // namespace ge

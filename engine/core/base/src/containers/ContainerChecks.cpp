@@ -7,6 +7,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Span.h"
 
+#if GE_ENABLE_ASSERTS  // Profile and Shipping have no container checks (Span.h)
 namespace ge::detail {
 
 void container_check_failed(const char* expression, const char* file, int line, const char* format, usize a, usize b,
@@ -18,3 +19,4 @@ void container_check_failed(const char* expression, const char* file, int line, 
 }
 
 }  // namespace ge::detail
+#endif  // GE_ENABLE_ASSERTS

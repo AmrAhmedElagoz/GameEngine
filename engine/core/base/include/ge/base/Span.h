@@ -32,9 +32,12 @@ namespace ge::detail {
 // compile time, at every call site, even in a template that is never used,
 // which would make every header that includes a container slower to compile
 // (plan 2.2). The containers' messages are checked by their death tests instead.
+// Declared and defined only where the checks are on, like GE_ASSERT's failure path.
+#if GE_ENABLE_ASSERTS
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void container_check_failed(const char* expression, const char* file,
                                                                          int line, const char* format, usize a = 0,
                                                                          usize b = 0, usize c = 0) noexcept;
+#endif
 
 }  // namespace ge::detail
 
