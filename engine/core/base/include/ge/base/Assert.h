@@ -88,6 +88,10 @@ struct EnsureSite {
     int reported;
 };
 
+// The failure paths exist only where the checks do (Debug, Development): a
+// Profile or Shipping binary, shared libraries included, has none of them (D21,
+// checked by build.symbol_policy).
+#if GE_ENABLE_ASSERTS
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void assert_failed(const AssertSite& site) noexcept;
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void assert_failed_message(const AssertSite& site, fmt::string_view format,
                                                                         fmt::format_args args) noexcept;
@@ -102,12 +106,14 @@ template <class... Args>
 {
     assert_failed_message(site, format.get(), fmt::make_format_args(args...));
 }
+#endif  // GE_ENABLE_ASSERTS
 
 // A fatal error that is not an assert (out of memory, a fixed buffer
 // exceeded): writes the text and the stack and stops like a failed assert, in
 // every configuration, honoring death-test mode.
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void fatal_error(const char* text) noexcept;
 
+#if GE_ENABLE_ASSERTS
 GE_COLD GE_NOINLINE GE_BASE_API bool ensure_failed(EnsureSite& site) noexcept;
 GE_COLD GE_NOINLINE GE_BASE_API bool ensure_failed_message(EnsureSite& site, fmt::string_view format,
                                                            fmt::format_args args) noexcept;
@@ -117,6 +123,7 @@ GE_COLD GE_NOINLINE bool ensure_failed(EnsureSite& site, fmt::format_string<Args
 {
     return ensure_failed_message(site, format.get(), fmt::make_format_args(args...));
 }
+#endif  // GE_ENABLE_ASSERTS
 
 // Keeps a disabled assert's message arguments "used" without evaluating them.
 template <class... Args>
