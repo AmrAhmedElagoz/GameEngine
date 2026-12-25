@@ -182,7 +182,7 @@ set_target_properties(ge_codegen_probe PROPERTIES FOLDER "tests/build")
 add_test(NAME build.codegen_probe COMMAND ge_codegen_probe)
 set_tests_properties(build.codegen_probe PROPERTIES LABELS "build")
 
-# --- Linux binary policy (D2, D10, D12, D21, D22, R11, R14, R24, F5.14) ---------------------------
+# --- Linux binary policy (D2, D10, D12, D21, D22, R11, R14, F5.14) --------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(static_libstdcxx 1)
@@ -204,10 +204,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         set(clang 1)
     endif()
-    set(cpptrace_args "")
-    if(TARGET ge_test_third_party)
-        set(cpptrace_args --cpptrace-binary $<TARGET_FILE:ge_test_third_party>)
-    endif()
     set(unwinder_args "")
     if(TARGET ge_test_os)
         set(unwinder_args --unwinder-binary $<TARGET_FILE:ge_test_os> --unwinder-lib $<TARGET_FILE:ge_os>)
@@ -226,7 +222,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --nm ${nm_tool}
             --codegen-probe $<TARGET_FILE:ge_codegen_probe>
             ${mimalloc_args}
-            ${cpptrace_args}
             ${unwinder_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
 
@@ -278,11 +273,62 @@ if(header_checks)
     set_target_properties(ge_check_headers PROPERTIES UNITY_BUILD OFF FOLDER "tests/build")
 endif()
 
-# --- D19: base's header policy (temporary, until scripts/check_source.py) ---------
-add_test(NAME build.header_policy
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_header_policy.py
-        --base-dir ${PROJECT_SOURCE_DIR}/engine/core/base)
-set_tests_properties(build.header_policy PROPERTIES LABELS "build")
+# --- D19, D24, R18: the source rules (scripts/check_source.py, F0.9) --------------
+# base's header policy, an OS-free base, OS-free os public headers and no
+# locale-dependent functions. The self-test checks that every rule still fires.
+add_test(NAME build.source_policy
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_source.py --root ${PROJECT_SOURCE_DIR})
+add_test(NAME build.source_policy_self_test
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_source.py --self-test)
+set_tests_properties(build.source_policy build.source_policy_self_test PROPERTIES LABELS "build")
+
+# --- D21, R24: no debug-only code in Profile and Shipping (scripts/check_symbols.py) --
+# Every configuration: Shipping has no Tracy, assert, debug-allocator or libdwarf
+# symbols, Profile no assert or debug-allocator symbols; the other configurations
+# are the positive controls. ELF symbols come from llvm-nm (it reads ThinLTO
+# bitcode too), PE symbols from the PDB through llvm-pdbutil; without it (an MSVC
+# machine with no LLVM) the test is skipped. The shared build adds the engine's
+# libraries, where Tracy and the assert functions live.
+if(TARGET ge_test_base)
+    get_filename_component(symbol_compiler_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set(symbol_args "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        find_program(GE_LLVM_PDBUTIL NAMES llvm-pdbutil-22 llvm-pdbutil
+            HINTS "${symbol_compiler_dir}" "C:/LLVM/bin" "$ENV{ProgramFiles}/LLVM/bin" /usr/lib/llvm-22/bin)
+        if(GE_LLVM_PDBUTIL)
+            set(symbol_args --pdbutil ${GE_LLVM_PDBUTIL})
+        endif()
+    else()
+        find_program(GE_LLVM_NM NAMES llvm-nm-22 llvm-nm HINTS "${symbol_compiler_dir}" /usr/lib/llvm-22/bin)
+        if(GE_LLVM_NM)
+            set(symbol_args --nm ${GE_LLVM_NM})
+        elseif(CMAKE_NM)
+            set(symbol_args --nm ${CMAKE_NM})
+        endif()
+    endif()
+    set(symbol_binaries $<TARGET_FILE:ge_test_base>)
+    foreach(target IN ITEMS ge_test_third_party ge_test_os)
+        if(TARGET ${target})
+            list(APPEND symbol_binaries $<TARGET_FILE:${target}>)
+        endif()
+    endforeach()
+    if(GE_SHARED_LIBS)
+        foreach(module IN ITEMS base os)
+            get_target_property(module_type ge_${module} TYPE)
+            if(module_type STREQUAL "SHARED_LIBRARY")
+                list(APPEND symbol_binaries $<TARGET_FILE:ge_${module}>)
+            endif()
+        endforeach()
+    endif()
+    if(symbol_args)
+        add_test(NAME build.symbol_policy
+            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_symbols.py
+                --config $<CONFIG> ${symbol_args} ${symbol_binaries})
+        set_tests_properties(build.symbol_policy PROPERTIES LABELS "build")
+    else()
+        message(STATUS "GE: no llvm-pdbutil or nm found, build.symbol_policy is skipped")
+    endif()
+endif()
 
 # --- D19: ge::move, ge::forward and the other utilities cost no call in Debug ----
 # The object is built in every configuration; its symbols are checked in Debug

@@ -19,10 +19,6 @@ Run by the ctest "build.binary_policy" for every configuration:
           that may move to another thread at wait()), the read could be computed
           once and reused on the wrong thread; the heap entry points are GE_NOINLINE
           for this (ge/base/Allocator.h)
-  F1.5    Shipping: no Tracy symbol in the binary (2.1: "Tracy symbols in
-          Shipping: none"); the other configurations have them (positive control)
-  R24     Shipping: no libdwarf (LGPL-2.1) code in a binary that links cpptrace;
-          the other configurations have it (positive control)
   F5.14   the unwinder that os's crash capture uses (libgcc's, linked statically or
           libgcc_s.so.1) finds unwind tables through _dl_find_object, which takes no
           lock; a libgcc built without it falls back to dl_iterate_phdr, which takes
@@ -34,6 +30,8 @@ Run by the ctest "build.binary_policy" for every configuration:
           leaf ge_probe_leaf (GCC builds no frame in a leaf that needs no stack)
   D10     -ffp-contract=off: ge_probe_fma (a * b + c) has a multiply and an add and
           no fused multiply-add instruction
+Tracy and libdwarf in Shipping (F1.5, R24) are checked by scripts/check_symbols.py
+(ctest "build.symbol_policy"), on both OSes.
 Standard library only (D18).
 """
 
@@ -240,7 +238,6 @@ def main():
     ap.add_argument("--clang", type=int, required=True)
     ap.add_argument("--mimalloc-lib", default="", help="libmimalloc*.a (omit when GE_ALLOCATOR=system)")
     ap.add_argument("--nm", default="nm")
-    ap.add_argument("--cpptrace-binary", default="", help="an executable that links cpptrace")
     ap.add_argument("--unwinder-binary", default="", help="an executable that links ge_os's stack walk")
     ap.add_argument("--unwinder-lib", default="", help="libge_os.a, or libge_os.so in the shared build")
     ap.add_argument("--codegen-probe", required=True, help="ge_codegen_probe (tests/build/codegen_probe.cpp)")
@@ -313,37 +310,6 @@ def main():
 
     if a.mimalloc_lib and base.read_bytes()[:8] == b"!<arch>\n":
         check_mimalloc_tls_readers(a)
-
-    # All symbols, local ones included (LTO may internalize them; .symtab keeps
-    # the names). Tracy's C API is ___tracy_*, its C++ code is in namespace tracy
-    # (mangled _ZN5tracy / _ZNK5tracy, or N5tracy inside a nested name). In the
-    # shared build Tracy lives in libge_base.so, which is checked instead.
-    tracy_target = binary if base.read_bytes()[:8] == b"!<arch>\n" else base
-    out = run([a.nm, str(tracy_target)])
-    names = [line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2]
-    tracy = sorted(n for n in names if n.startswith("___tracy_") or "5tracy" in n)
-    check(any(n.startswith("ge_cpu_check") for n in names),
-          f"F1.5: symbols of {tracy_target.name} readable (ge_cpu_check_passed found)")
-    if a.config == "Shipping":
-        check(not tracy, f"F1.5: Shipping has no Tracy symbols {tracy[:5] or ''}")
-    else:
-        check(any(n.startswith("___tracy_") for n in tracy),
-              f"F1.5: {a.config} links Tracy (positive control)")
-
-    if a.cpptrace_binary:
-        # All symbols, local ones included: with LTO, libdwarf's functions may be
-        # internalized but keep their names in .symtab.
-        out = run([a.nm, a.cpptrace_binary])
-        names = [line.split()[-1] for line in out.splitlines() if len(line.split()) >= 2]
-        check(any("cpptrace" in n for n in names), "R24: cpptrace symbols readable in the cpptrace binary")
-        # libdwarf's API is dwarf_*, its internals _dwarf_*. libgcc's unwinder
-        # (not libdwarf) defines dwarf_reg_size_table.
-        dwarf = sorted(n for n in names if n.startswith(("dwarf_", "_dwarf_"))
-                       and n != "dwarf_reg_size_table")
-        if a.config == "Shipping":
-            check(not dwarf, f"R24: Shipping links no libdwarf {dwarf[:5] or ''}")
-        else:
-            check(bool(dwarf), "R24: non-Shipping configurations link libdwarf (positive control)")
 
     if a.unwinder_binary:
         # LLVM nm reads native objects, ThinLTO bitcode and shared libraries, but not
