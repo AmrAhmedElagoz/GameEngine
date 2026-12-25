@@ -17,12 +17,15 @@
 // value(), operator* and operator-> on an error, and error() on a value, are
 // GE_ASSERT failures. Trivially copyable when T and E are, so small results
 // are returned in registers.
+//
+// Placement new is the containers' ge::detail::InPlace (Relocate.h), not <new>:
+// with MSVC's library <new> adds about 12 ms of front end on top of {fmt} (plan 2.2).
 
-#include <new>
 #include <type_traits>
 
 #include "ge/base/Assert.h"
 #include "ge/base/Error.h"
+#include "ge/base/Relocate.h"
 #include "ge/base/Utility.h"
 
 namespace ge {
@@ -229,9 +232,9 @@ private:
     void construct_from(Other&& other)
     {
         if (other.m_has_value) {
-            ::new (static_cast<void*>(&m_value)) T(ge::forward<Other>(other).m_value);
+            ::new (detail::InPlace{}, static_cast<void*>(&m_value)) T(ge::forward<Other>(other).m_value);
         } else {
-            ::new (static_cast<void*>(&m_error)) E(ge::forward<Other>(other).m_error);
+            ::new (detail::InPlace{}, static_cast<void*>(&m_error)) E(ge::forward<Other>(other).m_error);
         }
     }
 
