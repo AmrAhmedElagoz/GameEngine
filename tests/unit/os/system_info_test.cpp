@@ -43,6 +43,12 @@ bool is_wine()
 
 #else
 
+// Under Intel SDE (tests/build): CPUID describes the emulated CPU, the kernel the host's.
+bool system_info_test_emulated()
+{
+    return std::getenv("GE_EMULATED_CPU") != nullptr;
+}
+
 // A sysfs or procfs file, whole; empty if it cannot be read.
 std::vector<char> read_text(const char* path)
 {
@@ -139,6 +145,10 @@ TEST_CASE("cpu_info: the features are what the OS reports")
     CHECK(features.has(CpuFeature::avx512f) == (IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) != FALSE));
     CHECK(features.has(CpuFeature::rdrand) == (IsProcessorFeaturePresent(PF_RDRAND_INSTRUCTION_AVAILABLE) != FALSE));
 #else
+    if (system_info_test_emulated()) {
+        MESSAGE("under an emulated CPU the kernel's flags are the host's; compared in the native run only");
+        return;
+    }
     // The kernel's names. Equal where the kernel reports exactly what CPUID says;
     // where it may hide a feature it does not trust or use, only "if it has it, so do we".
     struct Pair {
@@ -168,7 +178,8 @@ TEST_CASE("cpu_info: the features are what the OS reports")
     };
     static_assert(sizeof(kPairs) / sizeof(kPairs[0]) == static_cast<usize>(CpuFeature::count));
     for (const Pair& pair : kPairs) {
-        CAPTURE(pair.kernel_name);
+        const doctest::String flag = pair.kernel_name;  // doctest prints a const char* as "1"
+        CAPTURE(flag);
         const bool kernel = kernel_flag(pair.kernel_name);
         if (pair.kernel_may_hide) {
             CHECK((!kernel || features.has(pair.feature)));

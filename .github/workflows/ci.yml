@@ -117,6 +117,13 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The container runs as root and the checkout belongs to the runner's user, so
+      # git refuses the repository ("dubious ownership") unless it is marked safe.
+      # format.py (git ls-files, git diff) and bench.py (the commit) run git; once
+      # here, for every step and entry, nightly included.
+      - name: Mark the checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Install CMake (pinned in cmake/toolchain.json)
         run: |
           v=$(python3 -c "import json; print(json.load(open('cmake/toolchain.json'))['cmake_ci'])")
@@ -310,7 +317,6 @@ jobs:
       - name: Find the base commit for the format check
         if: ${{ !cancelled() && matrix.lint }}
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if [ "${{ github.event_name }}" = pull_request ]; then
             base="${{ github.event.pull_request.base.sha }}"
           else

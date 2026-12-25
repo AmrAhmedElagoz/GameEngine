@@ -153,7 +153,10 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
     # Tracy is not started under SDE either (profile_test.cpp): on Windows CI Pin
     # failed with the same message when Tracy started its threads and reserved
     # its memory. The unit.base tests start it without SDE.
-    set(sde_environment "GE_SKIP_DEATH_TESTS=1" "GE_SKIP_PROFILER_START=1")
+    # GE_EMULATED_CPU: tests that compare with what the kernel reports about the host
+    # CPU (its feature flags), or count the process's memory mappings (SDE's own grow
+    # with every new thread), skip those checks; the unit.* tests make them natively.
+    set(sde_environment "GE_SKIP_DEATH_TESTS=1" "GE_SKIP_PROFILER_START=1" "GE_EMULATED_CPU=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
     # engine) running inside the same process: an intermittent hang that a

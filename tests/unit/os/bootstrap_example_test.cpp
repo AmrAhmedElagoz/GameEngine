@@ -58,11 +58,11 @@ bool bootstrap_example_emulated()
 #if defined(_WIN32)
     char* value = nullptr;
     std::size_t length = 0;
-    const bool set = _dupenv_s(&value, &length, "GE_SKIP_PROFILER_START") == 0 && value != nullptr;
+    const bool set = _dupenv_s(&value, &length, "GE_EMULATED_CPU") == 0 && value != nullptr;
     std::free(value);
     return set;
 #else
-    return std::getenv("GE_SKIP_PROFILER_START") != nullptr;
+    return std::getenv("GE_EMULATED_CPU") != nullptr;
 #endif
 }
 

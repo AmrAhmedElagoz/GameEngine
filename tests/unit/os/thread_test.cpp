@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <xmmintrin.h>
@@ -274,6 +275,12 @@ TEST_CASE("thread: many threads at once, and many one after another")
 #if !defined(_WIN32)
 TEST_CASE("thread: a finished thread leaves no mapping behind (stack, signal stack)")
 {
+    if (std::getenv("GE_EMULATED_CPU") != nullptr) {
+        // Intel SDE (tests/build) maps memory of its own as threads come and go: +12
+        // after 10 threads, +41 after 1000, where the native count stays at +0.
+        MESSAGE("not under an emulated CPU: the emulator's own mappings grow; checked in the native run");
+        return;
+    }
     const auto nothing = [](void*) {};
     {  // glibc keeps a cache of stacks: fill it first
         Thread thread;
