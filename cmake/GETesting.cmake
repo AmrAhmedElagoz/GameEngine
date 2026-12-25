@@ -117,6 +117,10 @@ function(ge_add_test name)
     endif()
     _ge_link_runtime(${target})   # D20, R16: tests run on the engine's operator new
     ge_split_debug(${target})
+    # D25, local builds: what most test files include. <chrono> alone costs about 1 s
+    # per file with libstdc++ 13 (it brings <format>); a one-file rebuild of an os
+    # test is a third faster with these (cmake/KT.md, 2026-12-25).
+    ge_precompiled_headers(${target} <doctest/doctest.h> <fmt/base.h> <chrono> <string> <thread>)
 
     _ge_add_test_cases(${target} unit.${name} unit)
 endfunction()

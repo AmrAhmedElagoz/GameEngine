@@ -46,6 +46,22 @@ function(_ge_link_runtime target)
     endif()
 endfunction()
 
+# ge_precompiled_headers(<target> <header>...)
+#
+# F0.10 (D25): precompiles the headers for the target's C++ files when
+# GE_PRECOMPILED_HEADERS is on (local builds; cmake/GEOptions.cmake). Only heavy
+# third-party or standard headers belong here, never engine headers: a precompiled
+# header is included first in every file, so it hides a missing include that CI,
+# which builds without them, then reports. Used by ge_add_test(); engine modules
+# have none (measured: <fmt/base.h> saved nothing a rebuild could see).
+function(ge_precompiled_headers target)
+    if(GE_PRECOMPILED_HEADERS)
+        foreach(header IN LISTS ARGN)
+            target_precompile_headers(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${header}>")
+        endforeach()
+    endif()
+endfunction()
+
 # ge_split_debug(<target>)
 #
 # D21: on Linux, Profile and Shipping binaries keep their DWARF in a separate
