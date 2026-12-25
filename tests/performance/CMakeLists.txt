@@ -22,8 +22,9 @@ if(GE_ALLOCATOR STREQUAL "mimalloc" AND NOT GE_SHARED_LIBS)
     target_compile_definitions(ge_bench_base_heap PRIVATE GE_BENCH_RAW_MIMALLOC=1)
 endif()
 
-# F1.4: logging, caller side; a writer thread runs.
-ge_add_benchmark(base log SOURCES base/log_benchmark.cpp NIGHTLY)
+# F1.4: logging, caller side; a writer thread runs. Per PR, instructions are
+# counted for the disabled case only, with no other thread started.
+ge_add_benchmark(base log SOURCES base/log_benchmark.cpp)
 
 # F1.5: Tracy markers with and without a profiler started.
 ge_add_benchmark(base profile SOURCES base/profile_benchmark.cpp)

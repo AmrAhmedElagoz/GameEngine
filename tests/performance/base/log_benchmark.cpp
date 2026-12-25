@@ -4,9 +4,13 @@
 //   enabled    GE_LOG of a short message with two arguments, written into the
 //              thread's ring while the writer runs: budget 150 ns
 //   enabled xN the same on N threads at once (1 to 16), each into its own ring;
-//              the median and slowest thread's ns per message. Every message
-//              takes a number from one shared sequence counter, so this shows
-//              what that counter's cache line costs when many threads log.
+//              the median and slowest thread's ns per message: how logging
+//              scales when many threads log (messages are ordered by a clock
+//              stamp, with no shared counter).
+//
+// An instruction run (bench.py --instructions, per PR) counts only the disabled
+// case, before the writer starts: callgrind counts every thread while a region
+// is open, and the enabled cases depend on the writer and on scheduling.
 //
 // The enabled cases log in bursts smaller than a ring, then wait for the
 // writer outside the timing, so they measure the caller and never a full ring.
@@ -169,6 +173,18 @@ int main(int argc, char** argv)
     g_disabled_calls = session.pick(100'000'000, 10'000);
     g_bursts = session.pick(2000, 5);
     g_threaded_bursts = session.pick(500, 2);
+
+    if (session.mode() == ge::bench::Mode::instructions) {
+        g_disabled_calls = 100'000;  // as Session::time() counts
+        ge::on_thread_start("bench");
+        static_cast<void>(disabled_run());  // warm-up, not counted
+        {
+            const ge::bench::Counted counted = session.count("disabled", static_cast<ge::u64>(g_disabled_calls));
+            static_cast<void>(disabled_run());
+        }
+        ge::on_thread_exit();
+        return 0;
+    }
 
     ge::set_log_console_enabled(false);
     ge::LogSink sink;
