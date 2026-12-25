@@ -152,13 +152,13 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
     # children. The unit.* tests run the death tests without SDE.
     # Tracy is not started under SDE either (profile_test.cpp): on Windows CI Pin
     # failed with the same message when Tracy started its threads and reserved
-    # its memory. unit.base starts it without SDE.
+    # its memory. The unit.base tests start it without SDE.
     set(sde_environment "GE_SKIP_DEATH_TESTS=1" "GE_SKIP_PROFILER_START=1")
     # ASan builds: no leak check under SDE. At exit LeakSanitizer stops the
     # process with a ptrace tracer of its own, which can deadlock with Pin (SDE's
     # engine) running inside the same process: an intermittent hang that a
     # timeout cannot end, because the stopped process never receives the signal.
-    # Leaks are still checked by unit.base, which runs the same binary without SDE.
+    # Leaks are still checked by the unit.base tests, which run the binary without SDE.
     if("address" IN_LIST GE_SANITIZERS)
         list(APPEND sde_environment "ASAN_OPTIONS=detect_leaks=0")
     endif()

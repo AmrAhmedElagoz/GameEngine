@@ -5,6 +5,18 @@ option(GE_BUILD_TOOLS   "Build command-line tools (header tool, cooker...)" ON)
 option(GE_BUILD_TESTS   "Build unit, functional and performance tests"      ON)
 option(GE_BUILD_SAMPLES "Build the sample games"                            ON)
 
+# F0.7: one ctest test per doctest test case (cmake/GETesting.cmake). Off by default
+# under an emulator: under Wine every test case took 1.5 to 3.4 s (417 s for the
+# unit tests, about 0.02 s each natively), apparently because Wine's helper processes
+# keep each test's output open until Wine's server idles. Off gives one test per
+# test binary, unit.<name>.
+if(CMAKE_CROSSCOMPILING_EMULATOR)
+    set(ge_test_per_case_default OFF)
+else()
+    set(ge_test_per_case_default ON)
+endif()
+option(GE_TEST_PER_CASE "One ctest test per test case (else one per test binary)" ${ge_test_per_case_default})
+
 # RHI backends. Vulkan is primary on both OSes; D3D12 is an optional second
 # backend on Windows; the null backend serves dedicated servers and tests.
 option(GE_RHI_VULKAN "Build the Vulkan RHI backend" ON)

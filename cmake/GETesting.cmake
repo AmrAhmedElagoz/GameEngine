@@ -1,27 +1,74 @@
-# Test helpers.
+# Test helpers: the test harness (F0.7, D4, D5) and the benchmark harness (F0.8).
 #
-# ---------------------------------------------------------------------------
-# NOTE FOR STREAM C (owner of F0.7, the test harness): this is a MINIMAL version,
-# written by stream A on 2026-12-20 so the F0-F2 work can be tested from
-# its first commit. It is yours to replace or extend; keep ge_add_test()'s
-# signature or update its callers.
-# Added by stream A for F1.2 (2026-12-20), first versions, also yours:
-#   - the death-test helper GE_EXPECT_DEATH (D5) and the GE_ENSURE recorder
-#     ge::test::EnsureRecorder (D4): tests/support/include/ge/test/DeathTest.h
-#     and tests/support/DeathTest.cpp (posix_spawn / CreateProcess, the child
-#     filtered to the current test case);
-#   - tests/support/test_main.cpp: a listener that records the running test
-#     case, death-test mode in the child, and on Windows SetErrorMode,
-#     _CrtSetReportMode and _set_abort_behavior for every run.
-# Still missing from F0.7:
-#   - one ctest entry per test case (today: one entry per test binary).
-# ge_add_benchmark() (F0.8) is below.
+# The parts of the test harness:
+#   - ge_add_test() below, and cmake/GETestCases.cmake, which ctest runs to turn
+#     every doctest test case into a ctest test of its own;
+#   - tests/support/test_main.cpp: doctest's main(), with a listener that records
+#     the running test case, death-test mode in a death-test child, and on Windows
+#     no dialogs (SetErrorMode, _CrtSetReportMode, _set_abort_behavior);
+#   - GE_EXPECT_DEATH (D5) and the GE_ENSURE recorder ge::test::EnsureRecorder (D4):
+#     tests/support/include/ge/test/DeathTest.h and tests/support/DeathTest.cpp
+#     (posix_spawn / CreateProcess, the child filtered to the current test case).
 # Details and the log are in cmake/KT.md.
-# ---------------------------------------------------------------------------
 #
-# Layout: tests/unit/<name>/*.cpp becomes the test binary ge_test_<name> and the
-# ctest test "unit.<name>". Adding a test file or a folder needs no CMake edit.
-# If an engine module ge::<name> exists, the binary links it automatically.
+# Layout: tests/unit/<name>/*.cpp becomes the test binary ge_test_<name>, and each
+# of its test cases the ctest test "unit.<name>.<test case name>" (label "unit").
+# Adding a test case, a test file or a folder needs no CMake edit; a new test case
+# needs no reconfigure either. If an engine module ge::<name> exists, the binary
+# links it automatically. Under an emulator (Wine) the default is one test per
+# binary, "unit.<name>" (GE_TEST_PER_CASE, cmake/GEOptions.cmake).
+# To run one test case: ctest -R "unit\.base\.Array: ", or the binary itself with
+# --test-case="<name>".
+
+set(GE_TEST_CASES_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/GETestCases.cmake")
+
+# _ge_add_test_cases(<target> <prefix> <label>)
+#
+# One ctest test "<prefix>.<test case name>" per doctest test case of <target>,
+# found when ctest runs (cmake/GETestCases.cmake): no program runs at build time, so
+# this works under Wine and the sanitizers alike. Per configuration, an include file
+# names the binary, and ctest includes the one for its -C.
+function(_ge_add_test_cases target prefix label)
+    if(NOT GE_TEST_PER_CASE)
+        # cmake/GEOptions.cmake: the default under Wine.
+        add_test(NAME ${prefix} COMMAND ${target})
+        set_tests_properties(${prefix} PROPERTIES LABELS "${label}")
+        return()
+    endif()
+    set(base "${CMAKE_CURRENT_BINARY_DIR}/${target}")
+    get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multi_config)
+        set(include_file "${base}_cases-$<CONFIG>.include.cmake")
+        set(cases_file "${base}_cases-$<CONFIG>.cmake")
+    else()
+        set(include_file "${base}_cases.include.cmake")
+        set(cases_file "${base}_cases.cmake")
+    endif()
+    file(GENERATE OUTPUT "${include_file}" CONTENT
+"# Written by ge_add_test() (cmake/GETesting.cmake); ctest includes it.
+set(ge_test_prefix [==[${prefix}]==])
+set(ge_test_label [==[${label}]==])
+set(ge_test_program [==[$<TARGET_FILE:${target}>]==])
+set(ge_test_emulator [==[$<TARGET_PROPERTY:${target},CROSSCOMPILING_EMULATOR>]==])
+set(ge_test_include [==[${include_file}]==])
+set(ge_test_cases [==[${cases_file}]==])
+set(ge_test_cmake [==[${CMAKE_COMMAND}]==])
+include([==[${GE_TEST_CASES_SCRIPT}]==])
+")
+    if(multi_config)
+        # ctest -C picks the configuration; without -C nothing can be listed.
+        file(WRITE "${base}_cases.include.cmake"
+"if(CTEST_CONFIGURATION_TYPE AND EXISTS \"${base}_cases-\${CTEST_CONFIGURATION_TYPE}.include.cmake\")
+    include(\"${base}_cases-\${CTEST_CONFIGURATION_TYPE}.include.cmake\")
+else()
+    add_test([==[${prefix}.NO_CONFIGURATION]==] [==[${CMAKE_COMMAND}]==] -E echo
+             \"run ctest with -C and one of: ${CMAKE_CONFIGURATION_TYPES}\")
+    set_tests_properties([==[${prefix}.NO_CONFIGURATION]==] PROPERTIES WILL_FAIL TRUE LABELS [==[${label}]==])
+endif()
+")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${base}_cases.include.cmake")
+endfunction()
 
 # ge_add_test(<name> DIR <dir> [DEPS <modules>...] [LIBS <targets>...]
 #             [EXCEPTION_SOURCES <files>...])
@@ -71,8 +118,7 @@ function(ge_add_test name)
     _ge_link_runtime(${target})   # D20, R16: tests run on the engine's operator new
     ge_split_debug(${target})
 
-    add_test(NAME unit.${name} COMMAND ${target})
-    set_tests_properties(unit.${name} PROPERTIES LABELS "unit")
+    _ge_add_test_cases(${target} unit.${name} unit)
 endfunction()
 
 # ge_add_benchmark(<module> <name> SOURCES <files>... [LIBS <targets>...] [NIGHTLY])

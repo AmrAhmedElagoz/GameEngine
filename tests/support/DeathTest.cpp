@@ -11,7 +11,6 @@
 #if defined(_WIN32)
 #    include <windows.h>
 #    include <crtdbg.h>
-#    include <stdlib.h>
 #else
 #    include <spawn.h>
 #    include <sys/wait.h>
