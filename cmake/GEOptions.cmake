@@ -112,6 +112,21 @@ else()
 endif()
 option(GE_PRECOMPILED_HEADERS "Precompiled headers for the test binaries (local builds)" ${ge_pch_default})
 
+# Every precompiled header (the tests', and SDL's own): Clang records each input
+# header's modification time and refuses the precompiled header when one differs.
+# A package upgrade (Ubuntu's daily unattended upgrades reinstall libc's headers)
+# gives a header an older time than the precompiled header, so Ninja does not
+# rebuild it, and every compile that uses it fails. With this flag Clang compares
+# the content when the time differs; only a header whose content changed still
+# fails (delete the build's cmake_pch.*.pch files then; cmake/KT.md, Gotchas).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_DISABLE_PRECOMPILE_HEADERS)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fpch-validate-input-files-content>")
+    else()
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-fpch-validate-input-files-content>")
+    endif()
+endif()
+
 # F0.10 (D25): Clang and clang-cl write a -ftime-trace file (<object>.json) next to
 # every object file, for scripts/build_report.py. Off by default: the traces cost
 # about as much disk as the objects. A cached compile (GE_SCCACHE) writes no trace.

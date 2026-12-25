@@ -54,6 +54,7 @@ endfunction()
 # header is included first in every file, so it hides a missing include that CI,
 # which builds without them, then reports. Used by ge_add_test(); engine modules
 # have none (measured: <fmt/base.h> saved nothing a rebuild could see).
+# (-fpch-validate-input-files-content, for every precompiled header: GEOptions.cmake.)
 function(ge_precompiled_headers target)
     if(GE_PRECOMPILED_HEADERS)
         foreach(header IN LISTS ARGN)
