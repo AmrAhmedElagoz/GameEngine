@@ -324,7 +324,7 @@ private:
     GE_FORCEINLINE T& construct_back(Args&&... args) noexcept
     {
         T* slot = m_data + ((m_head + m_size) & (m_capacity - 1));
-        ::new (detail::InPlace{}, slot) T(ge::forward<Args>(args)...);
+        ::new (detail::InPlace{}, static_cast<void*>(slot)) T(ge::forward<Args>(args)...);
         ++m_size;
         return *slot;
     }
@@ -332,7 +332,7 @@ private:
     GE_FORCEINLINE T& construct_front(Args&&... args) noexcept
     {
         const usize head = (m_head - 1) & (m_capacity - 1);
-        T* slot = ::new (detail::InPlace{}, m_data + head) T(ge::forward<Args>(args)...);
+        T* slot = ::new (detail::InPlace{}, static_cast<void*>(m_data + head)) T(ge::forward<Args>(args)...);
         m_head = head;
         ++m_size;
         return *slot;
@@ -392,7 +392,8 @@ private:
     GE_NOINLINE static Layout grow_storage(PolicyArg alloc, T* data, usize head, usize size, usize old_capacity,
                                            usize capacity) noexcept
     {
-        if (data != nullptr && alloc.try_grow_in_place(data, old_capacity * sizeof(T), capacity * sizeof(T))) {
+        if (data != nullptr
+            && alloc.try_grow_in_place(static_cast<void*>(data), old_capacity * sizeof(T), capacity * sizeof(T))) {
             // The block is larger; a wrapped ring moves its shorter half so that
             // the elements are where the new capacity's index arithmetic expects them.
             const usize first = old_capacity - head;  // from the front to the old end
@@ -410,7 +411,7 @@ private:
         const Block block = allocate_block(alloc, capacity);
         relocate_unwrapped(block.data, data, head, size, old_capacity);
         if (data != nullptr) {
-            alloc.deallocate(data, old_capacity * sizeof(T));
+            alloc.deallocate(static_cast<void*>(data), old_capacity * sizeof(T));
         }
         return {block.data, 0, block.capacity};
     }
@@ -429,7 +430,7 @@ private:
         if (other.m_data == nullptr) {
             return;
         }
-        if (other.m_alloc.can_transfer(other.m_data)) {
+        if (other.m_alloc.can_transfer(static_cast<const void*>(other.m_data))) {
             m_data = other.m_data;
             m_head = other.m_head;
             m_size = other.m_size;
@@ -442,7 +443,7 @@ private:
                 m_size = other.m_size;
                 m_capacity = block.capacity;
             }
-            other.m_alloc.deallocate(other.m_data, other.m_capacity * sizeof(T));
+            other.m_alloc.deallocate(static_cast<void*>(other.m_data), other.m_capacity * sizeof(T));
         }
         other.m_data = nullptr;
         other.m_head = 0;
@@ -455,7 +456,7 @@ private:
     {
         destroy_range(0, m_size);
         if (m_data != nullptr) {
-            m_alloc.deallocate(m_data, m_capacity * sizeof(T));
+            m_alloc.deallocate(static_cast<void*>(m_data), m_capacity * sizeof(T));
         }
         m_data = nullptr;
         m_head = 0;
