@@ -18,6 +18,15 @@ ge_add_benchmark(base array SOURCES base/array_benchmark.cpp)
 # and std::list.
 ge_add_benchmark(base containers SOURCES base/containers_benchmark.cpp)
 
+# F3.5: ge::hash against std::hash and unordered_dense's hash (F3.3's backend).
+ge_add_benchmark(base hash SOURCES base/hash_benchmark.cpp LIBS ge3p::unordered_dense)
+
+# F3.3: HashMap against its backend used directly (plan 2.1's find budget).
+ge_add_benchmark(base hash_map SOURCES base/hash_map_benchmark.cpp LIBS ge3p::unordered_dense)
+
+# F3.4: SparseSet against std::unordered_set (and HashSet, for scale).
+ge_add_benchmark(base sparse_set SOURCES base/sparse_set_benchmark.cpp)
+
 # F2.2, F2.3: the heap path with tag counting, against raw mimalloc where the build
 # links mimalloc statically (the same copy ge_base uses).
 ge_add_benchmark(base heap SOURCES base/heap_benchmark.cpp)

@@ -21,14 +21,15 @@
 # itself does not call), and ge_base re-exports them: compiled with
 # FMT_LIB_EXPORT / TRACY_EXPORTS, used by everyone else with FMT_SHARED /
 # TRACY_IMPORTS. Every other module depends on ge_base, so the check runs first.
-set(base_libs ge::build_config ge3p::fmt ge3p::tracy)
-set(base_private_libs "")
+# ge3p::unordered_dense: public, header-only, for the opt-in HashMap.h (F3.3, D6, D19).
+set(base_libs ge::build_config ge3p::fmt ge3p::tracy ge3p::unordered_dense)
+set(base_private_libs ge3p::rapidhash)   # F3.5: only src/hash/Hash.cpp includes it
 if(GE_SHARED_LIBS)
-    set(base_libs ge::build_config $<COMPILE_ONLY:fmt> $<COMPILE_ONLY:TracyClient>)
+    set(base_libs ge::build_config $<COMPILE_ONLY:fmt> $<COMPILE_ONLY:TracyClient> ge3p::unordered_dense)
     # Not in Shipping (F1.5, 2.1: no Tracy symbols there). Linked whole, even
     # Tracy's thread-naming file, which is built without TRACY_ENABLE too, would
     # land in the library; the static build links only what is referenced.
-    set(base_private_libs $<LINK_LIBRARY:WHOLE_ARCHIVE,fmt>
+    list(APPEND base_private_libs $<LINK_LIBRARY:WHOLE_ARCHIVE,fmt>
         $<$<NOT:$<CONFIG:Shipping>>:$<LINK_LIBRARY:WHOLE_ARCHIVE,TracyClient>>)
 endif()
 if(GE_ALLOCATOR STREQUAL "mimalloc")
