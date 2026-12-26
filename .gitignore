@@ -67,6 +67,10 @@ vcpkg_installed/
 Testing/
 .cache/
 
+# Python bytecode (a script imported from another one, or by hand)
+__pycache__/
+*.py[cod]
+
 KT*
 docs/
 # Dependencies fetched by scripts/deps.py (D1)
