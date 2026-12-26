@@ -185,7 +185,7 @@ set_target_properties(ge_codegen_probe PROPERTIES FOLDER "tests/build")
 add_test(NAME build.codegen_probe COMMAND ge_codegen_probe)
 set_tests_properties(build.codegen_probe PROPERTIES LABELS "build")
 
-# --- Linux binary policy (D2, D10, D12, D21, D22, R11, R14, F5.14) --------------------------------
+# --- Linux binary policy (D2, D10, D12, D21, D22, R11, R14, F5.14, R32) ---------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     set(static_libstdcxx 1)
@@ -211,6 +211,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
     if(TARGET ge_test_os)
         set(unwinder_args --unwinder-binary $<TARGET_FILE:ge_test_os> --unwinder-lib $<TARGET_FILE:ge_os>)
     endif()
+    # R32: the binaries that hold fcontext's jump. In the shared build that is
+    # libge_os.so, not the test executable. ge_test_base links it for its
+    # migration tests, which sanitizer builds leave out.
+    set(fcontext_args "")
+    if(TARGET ge_test_os AND TARGET ge3p::fcontext)
+        if(GE_SHARED_LIBS)
+            list(APPEND fcontext_args --fcontext-binary $<TARGET_FILE:ge_os>)
+        else()
+            list(APPEND fcontext_args --fcontext-binary $<TARGET_FILE:ge_test_os>)
+        endif()
+    endif()
+    if(TARGET ge3p::fcontext AND NOT GE_SANITIZERS)
+        list(APPEND fcontext_args --fcontext-binary $<TARGET_FILE:ge_test_base>)
+    endif()
     add_test(NAME build.binary_policy
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_binary_policy.py
             --config $<CONFIG>
@@ -225,7 +239,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET ge_test_base)
             --nm ${nm_tool}
             --codegen-probe $<TARGET_FILE:ge_codegen_probe>
             ${mimalloc_args}
-            ${unwinder_args})
+            ${unwinder_args}
+            ${fcontext_args})
     set_tests_properties(build.binary_policy PROPERTIES LABELS "build")
 
     # D1, D13, R16: one copy of each library per process, and operator new/delete

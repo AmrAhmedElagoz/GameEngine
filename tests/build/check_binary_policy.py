@@ -35,6 +35,12 @@ Run by the ctest "build.binary_policy" for every configuration:
           leaf ge_probe_leaf (GCC builds no frame in a leaf that needs no stack)
   D10     -ffp-contract=off: ge_probe_fma (a * b + c) has a multiply and an add and
           no fused multiply-add instruction
+  R32     every binary that holds fcontext's jump (jump_fcontext) is not marked as
+          supporting CET shadow stacks (no SHSTK in its GNU property note): the jump
+          does not switch them, so a process with shadow stacks on would fault at the
+          first fiber switch. Ubuntu's GCC marks objects by default
+          (-fcf-protection=full); the fcontext files are assembled with
+          -fcf-protection=branch, which drops the mark from whatever links them
 Tracy and libdwarf in Shipping (F1.5, R24) are checked by scripts/check_symbols.py
 (ctest "build.symbol_policy"), on both OSes.
 Standard library only (D18).
@@ -219,6 +225,18 @@ def check_codegen_probe(a):
                 print("\n".join("    " + l for l in body))
 
 
+def check_no_shadow_stack(a, binary):
+    """R32: a binary holding fcontext's jump must not claim CET shadow-stack support."""
+    symbols = run([a.nm, str(binary)])
+    holds = re.search(r"\sjump_fcontext$", symbols, re.M) is not None
+    check(holds, f"R32: {binary.name} holds jump_fcontext (positive control)")
+    notes = run([a.readelf, "-n", "-W", str(binary)])
+    features = re.findall(r"x86 feature: ([A-Z0-9_]+(?:, [A-Z0-9_]+)*)", notes)
+    shstk = [f for f in features if "SHSTK" in f]
+    check(not shstk, f"R32: {binary.name} is not marked shadow-stack compatible "
+                     f"(x86 feature: {'; '.join(f.strip() for f in features) or 'no mark'})")
+
+
 def archive_members(path):
     """Yield (name, bytes) for each member of a System V / GNU ar archive."""
     data = pathlib.Path(path).read_bytes()
@@ -258,6 +276,8 @@ def main():
     ap.add_argument("--unwinder-binary", default="", help="an executable that links ge_os's stack walk")
     ap.add_argument("--unwinder-lib", default="", help="libge_os.a, or libge_os.so in the shared build")
     ap.add_argument("--codegen-probe", required=True, help="ge_codegen_probe (tests/build/codegen_probe.cpp)")
+    ap.add_argument("--fcontext-binary", action="append", default=[],
+                    help="an executable or shared library that holds fcontext's jump (repeatable)")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -356,6 +376,9 @@ def main():
                       f"F5.14: {found.group(1)} finds unwind tables with _dl_find_object")
 
     check_codegen_probe(a)
+
+    for path in a.fcontext_binary:
+        check_no_shadow_stack(a, pathlib.Path(path))
 
     if failures:
         print(f"{len(failures)} check(s) failed")

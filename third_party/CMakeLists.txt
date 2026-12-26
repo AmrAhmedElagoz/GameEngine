@@ -82,6 +82,16 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_compile_definitions(ge3p_fcontext PRIVATE BOOST_CONTEXT_EXPORT=)
     endif()
     target_compile_definitions(ge3p_fcontext PRIVATE BOOST_USE_TSX)
+    # CET shadow stacks: fcontext's jump does not switch them (its shadow-stack code
+    # needs SHADOW_STACK_SYSCALL, which is not defined), so no binary holding it may
+    # say it supports them, or a process with shadow stacks on would fault at the
+    # first switch (R32). Ubuntu's GCC defaults to -fcf-protection=full, which makes
+    # these files mark themselves IBT and SHSTK through <cet.h>. "branch" keeps the
+    # IBT mark and drops SHSTK; the linker keeps a feature only if every object has
+    # it, so the executable or shared library that holds the switch has no SHSTK.
+    if(NOT MSVC)
+        target_compile_options(ge3p_fcontext PRIVATE $<$<COMPILE_LANGUAGE:ASM>:-fcf-protection=branch>)
+    endif()
     add_library(ge3p::fcontext ALIAS ge3p_fcontext)
     set_target_properties(ge3p_fcontext PROPERTIES LINKER_LANGUAGE C FOLDER "third_party")
 endif()
