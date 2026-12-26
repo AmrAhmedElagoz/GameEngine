@@ -14,11 +14,16 @@ Run by the ctest "build.binary_policy" for every configuration:
           Debug/Development: native objects
   R14     the mimalloc library defines no malloc/free/operator new (it must
           never override the system allocator)
-  D11     static build with mimalloc: only mimalloc's own functions and base's heap
-          entry points read mimalloc's thread-locals. Inlined into other code (a job
-          that may move to another thread at wait()), the read could be computed
-          once and reused on the wrong thread; the heap entry points are GE_NOINLINE
-          for this (ge/base/Allocator.h)
+  D11     static build with mimalloc: outside mimalloc's own functions, mimalloc's
+          thread-locals are read only through the engine's patch
+          (third_party/patches/mimalloc): one asm volatile access, which the linker
+          leaves as "mov $OFFSET,%reg" immediately followed by "mov %fs:(%reg),...".
+          base's heap entry points are inlined into their callers with mimalloc's
+          fast path (ge/base/Allocator.h), so any code may read them, including a job
+          that moves to another thread at wait(); a read the compiler generated
+          itself could be merged or reused on the wrong thread. With Clang in
+          Profile and Shipping, some code outside mimalloc must read them that way
+          (the inlining happened, and the check sees it)
   F5.14   the unwinder that os's crash capture uses (libgcc's, linked statically or
           libgcc_s.so.1) finds unwind tables through _dl_find_object, which takes no
           lock; a libgcc built without it falls back to dl_iterate_phdr, which takes
@@ -62,23 +67,29 @@ def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout
 
 
-# Besides mimalloc's own functions (every function its library defines), the only
-# functions allowed to read mimalloc's thread-locals: base's heap entry points, which
-# are GE_NOINLINE (ge::detail::heap_*, the C-style ge::heap_*).
-BASE_HEAP_FUNCTIONS = re.compile(r"^(_ZN2ge6detail\d+heap_|_ZN2ge\d+heap_)")
 # What compilers append to a function's name when they clone or split it.
 CLONE_SUFFIX = re.compile(r"(\.(llvm|cold|constprop|isra|part|lto_priv)(\.\d+)?)+$")
 
 
-def check_mimalloc_tls_readers(a):
-    """D11: no function outside mimalloc and base's heap reads mimalloc's thread-locals.
+def check_mimalloc_tls_readers(a, inlined_expected):
+    """D11: outside mimalloc, mimalloc's thread-locals are read only through the patch.
 
     In an executable, x86-64 TLS is local-exec or initial-exec relaxed to it: a variable
     is at %fs:(st_value - the TLS block's size rounded up to its alignment), either
     inside the %fs access or loaded into a register just before it. GNU objdump prints
     that offset as an unsigned 64-bit hex number (0xfffffffffffffd68), llvm-objdump as
     a signed one (-0x298); CMake picks llvm-objdump when the compiler's directory has
-    it (CI), GNU's otherwise, so both forms are matched."""
+    it (CI), GNU's otherwise, so both forms are matched.
+
+    The patched accessor is "mov $OFFSET,%reg" with "mov %fs:(%reg),..." as the very
+    next instruction (one asm statement; the linker relaxes its GOT load to the
+    constant). Every other access to an offset (%fs:OFFSET, a register loaded with
+    the offset and used later, or the offset added to a thread-pointer read) is code
+    the compiler generated, and allowed only inside mimalloc's own functions. A
+    compiler can emit the same adjacent pair itself; that access is safe too (it
+    reads %fs in the instruction). Built against the unpatched header (2026-12-26,
+    Clang Shipping), the inlined allocations also brought direct %fs:OFFSET reads,
+    which fail the check: that is how an unpatched mimalloc shows."""
     segments = run([a.readelf, "-lW", a.binary])
     tls = re.search(r"^\s*TLS\s+\S+\s+\S+\s+\S+\s+\S+\s+(0x[0-9a-f]+)\s+\S+\s+(0x[0-9a-f]+)", segments, re.M)
     check(tls is not None, "D11: the test binary has a TLS segment")
@@ -103,48 +114,54 @@ def check_mimalloc_tls_readers(a):
                           if len(line.split()) >= 2 and line.split()[-2] in ("t", "T", "W")}
     check(bool(mimalloc_functions), "D11: mimalloc's functions listed")
 
-    def allowed(name):
-        name = CLONE_SUFFIX.sub("", name)
-        return name in mimalloc_functions or BASE_HEAP_FUNCTIONS.match(name) is not None
-
-    # An access is "%fs:OFFSET", or "mov $OFFSET,%reg" followed within a few
-    # instructions by "%fs:(%reg)", or (unoptimized code) by an "add %reg,..." near a
-    # read of the thread pointer ("%fs:0x0"). A constant that merely equals an offset
-    # (pointer arithmetic, say) is not one.
     direct = re.compile(r"%fs:(-?0x[0-9a-f]+)\b")
     load = re.compile(r"\bmov[a-z]*\s+\$(-?0x[0-9a-f]+),\s*%(\w+)")
     thread_pointer_read = re.compile(r"%fs:0(x0)?,")
-    readers, outside = set(), set()
-    function, pending, thread_pointer = None, {}, 0
+    instruction = re.compile(r"^\s*[0-9a-f]+:\s")
+    own, patched, unpatched = set(), set(), set()
+    function, pending, thread_pointer, previous = None, {}, 0, None
     for line in run([a.objdump, "-d", "--no-show-raw-insn", a.binary]).splitlines():
         header = re.match(r"^[0-9a-f]+ <(.+)>:$", line)
         if header:
-            function, pending, thread_pointer = header.group(1), {}, 0
+            function, pending, thread_pointer, previous = header.group(1), {}, 0, None
             continue
-        if function is None:
+        if function is None or not instruction.match(line):
             continue
-        hit = False
+        kind = None
         if thread_pointer_read.search(line):
             thread_pointer = 4
         found = direct.search(line)
         if found and found.group(1) in offsets:
-            hit = True
+            kind = "compiler"
         for reg in list(pending):
-            if f"%fs:(%{reg})" in line or (thread_pointer and re.search(rf"\badd[a-z]*\s+%{reg},", line)):
-                hit = True
+            if f"%fs:(%{reg})" in line:
+                kind = kind or ("patch" if previous == reg else "compiler")
+            elif thread_pointer and re.search(rf"\badd[a-z]*\s+%{reg},", line):
+                kind = "compiler"
             pending[reg] -= 1
             if pending[reg] == 0:
                 del pending[reg]
         loaded = load.search(line)
+        previous = None
         if loaded and loaded.group(1) in offsets:
             pending[loaded.group(2)] = 4
+            previous = loaded.group(2)
         if thread_pointer and not thread_pointer_read.search(line):
             thread_pointer -= 1
-        if hit:
-            (readers if allowed(function) else outside).add(function)
-    check(bool(readers), "D11: mimalloc's own functions read its thread-locals (positive control)")
-    check(not outside, f"D11: only mimalloc and base's heap entry points read mimalloc's thread-locals "
-                       f"{sorted(outside)[:5] or ''}")
+        if kind is None:
+            continue
+        if CLONE_SUFFIX.sub("", function) in mimalloc_functions:
+            own.add(function)
+        elif kind == "patch":
+            patched.add(function)
+        else:
+            unpatched.add(function)
+    check(bool(own), "D11: mimalloc's own functions read its thread-locals (positive control)")
+    check(not unpatched, f"D11: outside mimalloc, its thread-locals are read only through the patch "
+                         f"{sorted(unpatched)[:5] or ''}")
+    if inlined_expected:
+        check(bool(patched), "D11: code outside mimalloc reads them in the patched form (positive control: "
+                             "the heap is inlined, and the check sees the access)")
 
 
 def disassemble(objdump, binary, symbol):
@@ -309,7 +326,7 @@ def main():
         check(not forbidden, f"R14: mimalloc defines no malloc/free/operator new {sorted(forbidden) or ''}")
 
     if a.mimalloc_lib and base.read_bytes()[:8] == b"!<arch>\n":
-        check_mimalloc_tls_readers(a)
+        check_mimalloc_tls_readers(a, inlined_expected=bool(a.clang) and release)
 
     if a.unwinder_binary:
         # LLVM nm reads native objects, ThinLTO bitcode and shared libraries, but not

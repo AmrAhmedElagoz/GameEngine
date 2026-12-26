@@ -8,6 +8,12 @@ Every dependency is pinned in third_party/deps.lock (JSON):
     (git-ignored) at an exact commit and pinned by a SHA-256 over the extracted
     file tree (R19: never over a GitHub /archive/ tarball, whose bytes may change).
 
+A fetched entry may list "patch_files" (unified diffs under third_party/, applied in
+order with git apply after the upstream tree is verified). Its "tree_sha256"
+stays the hash of the upstream tree, so a pin still proves what was downloaded;
+"patched_tree_sha256" is the hash of the tree after the patches, which is what
+lands in third_party/_src/<name>/ and what verify and the stamp check.
+
 Nothing reaches the network at configure time: CMake only checks the stamp this
 script writes after verifying a fetch (third_party/cmake/GEDeps.cmake).
 
@@ -172,7 +178,28 @@ def stamp_matches(dep):
     if not stamp_file.is_file():
         return False
     stamp = json.loads(stamp_file.read_text(encoding="utf-8"))
-    return stamp.get("commit") == dep["commit"] and stamp.get("tree_sha256") == dep["tree_sha256"]
+    return (stamp.get("commit") == dep["commit"] and stamp.get("tree_sha256") == dep["tree_sha256"]
+            and stamp.get("patched_tree_sha256", "") == dep.get("patched_tree_sha256", ""))
+
+
+def apply_patches(dep, directory):
+    """Apply the entry's patches, in order, to the tree in `directory`."""
+    for rel in dep.get("patch_files", []):
+        patch = THIRD_PARTY / rel
+        if not patch.is_file():
+            raise DepsError(f"{dep['name']}: patch {rel} not found under third_party/")
+        # An empty git directory of its own and an explicit work tree: patch paths
+        # are relative to `directory`, never to the engine's repository around it.
+        # No line-ending conversion from the user's config (Windows runners default
+        # to core.autocrlf=true): the patched tree must hash the same on every OS.
+        with tempfile.TemporaryDirectory(prefix="ge-deps-patch-") as tmp:
+            git(["init", "--bare", "-q", tmp])
+            try:
+                git(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "--git-dir", tmp, "--work-tree", ".",
+                     "apply", "--whitespace=nowarn", str(patch)], cwd=directory)
+            except DepsError as e:
+                raise DepsError(f"{dep['name']}: patch {rel} does not apply to {dep['version']}: {e}") from None
+        print(f"    applied {rel}")
 
 
 def fetch_one(dep, force=False):
@@ -191,14 +218,28 @@ def fetch_one(dep, force=False):
     if dep.get("tree_sha256") and digest != dep["tree_sha256"]:
         shutil.rmtree(staging)
         raise DepsError(f"{name}: tree hash {digest} does not match deps.lock {dep['tree_sha256']}")
-    (staging / STAMP).write_text(json.dumps(
-        {"name": name, "commit": dep["commit"], "tree_sha256": digest}, indent=2) + "\n", encoding="utf-8")
+    stamp = {"name": name, "commit": dep["commit"], "tree_sha256": digest}
+    patched = ""
+    if dep.get("patch_files"):
+        try:
+            apply_patches(dep, staging)
+        except DepsError:
+            shutil.rmtree(staging)
+            raise
+        patched, count = tree_hash(staging)
+        if dep.get("patched_tree_sha256") and patched != dep["patched_tree_sha256"]:
+            shutil.rmtree(staging)
+            raise DepsError(f"{name}: patched tree hash {patched} does not match deps.lock "
+                            f"{dep['patched_tree_sha256']} (a patch changed: pin again)")
+        stamp["patched_tree_sha256"] = patched
+    (staging / STAMP).write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
     final = SRC / name
     if final.exists():
         shutil.rmtree(final)
     staging.rename(final)
-    print(f"  {name}: {count} files, tree {digest[:16]}... verified")
-    return digest
+    shown = patched or digest
+    print(f"  {name}: {count} files, tree {shown[:16]}... verified{' (patched)' if patched else ''}")
+    return digest, patched
 
 
 def cmd_fetch(args):
@@ -236,11 +277,13 @@ def cmd_verify(args):
                 bad += 1
                 continue
             digest, count = tree_hash(directory)
-            if digest != dep["tree_sha256"]:
-                print(f"  FAIL {name}: tree {digest} != deps.lock {dep['tree_sha256']}")
+            want = dep.get("patched_tree_sha256") or dep["tree_sha256"]
+            if digest != want:
+                print(f"  FAIL {name}: tree {digest} != deps.lock {want}")
                 bad += 1
             else:
-                print(f"  ok   {name} ({count} files)")
+                patches = len(dep.get("patch_files", []))
+                print(f"  ok   {name} ({count} files{f', {patches} patch(es)' if patches else ''})")
     print("all dependencies verified" if not bad else f"{bad} problem(s)")
     return 1 if bad else 0
 
@@ -256,6 +299,8 @@ def cmd_pin(args):
     elif entry["kind"] != "fetched":
         raise DepsError(f"{args.name} is vendored; pin manages fetched dependencies only")
     entry.update({"version": args.ref, "repo": args.repo, "commit": commit, "tree_sha256": ""})
+    if entry.get("patch_files"):
+        entry["patched_tree_sha256"] = ""
     for key in ("spdx", "owner_module", "used_for"):
         if getattr(args, key):
             entry[key] = getattr(args, key)
@@ -264,7 +309,9 @@ def cmd_pin(args):
     for key in ("spdx", "owner_module", "used_for", "license_files"):
         if key not in entry:
             raise DepsError(f"{args.name}: --{key.replace('_', '-')} is required for a new dependency")
-    entry["tree_sha256"] = fetch_one(entry, force=True)
+    entry["tree_sha256"], patched = fetch_one(entry, force=True)
+    if patched:
+        entry["patched_tree_sha256"] = patched
     for rel in entry["license_files"]:
         if not (SRC / args.name / rel).is_file():
             raise DepsError(f"{args.name}: license file {rel} not found in the fetched tree")
@@ -283,7 +330,9 @@ def render_notices(lock):
            "Generated by scripts/deps.py from third_party/deps.lock. Do not edit.", ""]
     for dep in sorted(lock["dependencies"], key=lambda d: d["name"]):
         out += ["=" * 78, f"{dep['name']} {dep['version']} ({dep['spdx']})",
-                f"{dep['repo']} @ {dep['commit']}", "=" * 78, ""]
+                f"{dep['repo']} @ {dep['commit']}"]
+        out += [f"Modified by the engine: third_party/{rel}" for rel in dep.get("patch_files", [])]
+        out += ["=" * 78, ""]
         for rel in dep["license_files"]:
             path = license_path(dep, rel)
             if not path.is_file():

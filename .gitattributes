@@ -12,6 +12,8 @@ third_party/doctest/**       -text
 third_party/nanobench/**     -text
 third_party/rapidhash/**     -text
 third_party/unordered_dense/** -text
+# Patches to fetched dependencies: deps.lock pins the tree they produce.
+third_party/patches/** -text
 
 # Binary files
 *.png  binary

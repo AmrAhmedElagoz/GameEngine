@@ -67,7 +67,21 @@ void allocation_failed(const char* allocator, usize size, usize align) noexcept
 
 #if GE_ALLOCATOR_MIMALLOC
 
-void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
+// The definitions are always_inline (not GE_FORCEINLINE, whose `inline` would drop
+// the out-of-line definition other files and the shared build call): with LTO they
+// are inlined into every caller, in Profile as in Shipping (D21; without it, ThinLTO
+// inlined them in Shipping only, Tracy's events making Profile's body bigger).
+// Correct in a job that moves threads only with the mimalloc patch (Allocator.h).
+// Clang only: GCC warns on an always_inline function that is not inline, and GCC and
+// MSVC keep mimalloc out of LTO (third_party/CMakeLists.txt), so its fast path is a
+// call there anyway; their LTO decides about these two functions.
+#    if GE_COMPILER_CLANG
+#        define GE_HEAP_INLINE_ __attribute__((always_inline))
+#    else
+#        define GE_HEAP_INLINE_
+#    endif
+
+GE_HEAP_INLINE_ void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
 {
     GE_ASSERT(size > 0 && has_single_bit(align), "heap_allocate({}, {})", size, align);
     void* ptr = align <= kHeapAlignment ? mi_malloc(size) : mi_malloc_aligned(size, align);
@@ -78,11 +92,13 @@ void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
     return opaque_block(ptr);
 }
 
-void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept
+GE_HEAP_INLINE_ void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept
 {
     on_freeing(ptr, size, tag);
     mi_free_sized(ptr, size);  // the size makes the free cheaper (D7)
 }
+
+#    undef GE_HEAP_INLINE_
 
 bool heap_try_grow(void* ptr, usize old_size, usize new_size, MemoryTag tag) noexcept
 {
