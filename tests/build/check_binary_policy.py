@@ -41,6 +41,10 @@ Run by the ctest "build.binary_policy" for every configuration:
           first fiber switch. Ubuntu's GCC marks objects by default
           (-fcf-protection=full); the fcontext files are assembled with
           -fcf-protection=branch, which drops the mark from whatever links them
+  U10     Profile/Shipping: no path of the source tree in the test binary, whose
+          __FILE__ strings are relative to it (-fmacro-prefix-map); in Shipping the
+          same for the binary that links os, whose stack trace wrapper keeps its full
+          path in the other configurations
 Tracy and libdwarf in Shipping (F1.5, R24) are checked by scripts/check_symbols.py
 (ctest "build.symbol_policy"), on both OSes.
 Standard library only (D18).
@@ -237,6 +241,20 @@ def check_no_shadow_stack(a, binary):
                      f"(x86 feature: {'; '.join(f.strip() for f in features) or 'no mark'})")
 
 
+def check_no_source_paths(binary, source_dir):
+    """U10: __FILE__ holds paths relative to the source tree, never the build machine's.
+
+    Only for binaries whose debug info is split off (D21), which keeps full paths on
+    purpose. A build folder inside the tree is allowed: the shared build's RUNPATH."""
+    data = binary.read_bytes()
+    root = source_dir.rstrip("/").encode()
+    found = sorted({m.group(0).decode(errors="replace") for m in re.finditer(
+        re.escape(root) + rb"/(?:apps|editor|engine|plugins|samples|tests|third_party|tools)/[ -~]*", data)})
+    check(re.search(rb"\0tests/unit/[ -~]+\.cpp\0", data) is not None,
+          f"U10: {binary.name} holds __FILE__ strings relative to the source tree (positive control)")
+    check(not found, f"U10: {binary.name} holds no full source path {found[:3] or ''}")
+
+
 def archive_members(path):
     """Yield (name, bytes) for each member of a System V / GNU ar archive."""
     data = pathlib.Path(path).read_bytes()
@@ -278,6 +296,7 @@ def main():
     ap.add_argument("--codegen-probe", required=True, help="ge_codegen_probe (tests/build/codegen_probe.cpp)")
     ap.add_argument("--fcontext-binary", action="append", default=[],
                     help="an executable or shared library that holds fcontext's jump (repeatable)")
+    ap.add_argument("--source-dir", required=True, help="the source tree's root")
     a = ap.parse_args()
     release = a.config in ("Profile", "Shipping")
     binary = pathlib.Path(a.binary)
@@ -376,6 +395,11 @@ def main():
                       f"F5.14: {found.group(1)} finds unwind tables with _dl_find_object")
 
     check_codegen_probe(a)
+
+    if release:
+        check_no_source_paths(binary, a.source_dir)
+        if a.config == "Shipping" and a.unwinder_binary:
+            check_no_source_paths(pathlib.Path(a.unwinder_binary), a.source_dir)
 
     for path in a.fcontext_binary:
         check_no_shadow_stack(a, pathlib.Path(path))

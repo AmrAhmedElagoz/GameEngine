@@ -10,7 +10,9 @@
 // b = 1 - 2^-27, c = -1 the product 1 - 2^-54 rounds to 1, so the result is 0,
 // while a fused multiply-add gives -2^-54. The control computes std::fma on the
 // same values and must get -2^-54, so the values do tell the two apart. Every
-// compiler, MSVC included (/fp:precise does not contract).
+// compiler, MSVC included (/fp:precise does not contract). With -fmacro-prefix-map
+// (U10), __FILE__ is this file's path from the source tree's root; clang-cl writes
+// it with backslashes. Skipped by the MSVC build, which has no such flag.
 //
 // Disassembled by build.binary_policy (Linux, check_binary_policy.py):
 // ge_probe_sqrt must be a sqrtsd that never reaches the library's sqrt (not
@@ -22,15 +24,24 @@
 // The probes are extern "C" (plain symbol names), never inlined, kept by the
 // linker, and called through volatile pointers, so LTO cannot specialize them.
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 
 #include "ge/base/Compiler.h"
 
 namespace {
 volatile int g_probe_value = 3;
 int* volatile g_probe_escape = nullptr;
+
+// Same path, with either separator.
+bool same_path(std::string_view a, std::string_view b)
+{
+    const auto same = [](char x, char y) { return x == y || (x == '\\' && y == '/'); };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), same);
+}
 }  // namespace
 
 extern "C" {
@@ -122,5 +133,17 @@ int main()
     } else {
         std::printf("ok   -ffp-contract=off: a * b + c rounds the product (0, fused would be -0x1p-54)\n");
     }
+
+#if GE_COMPILER_MSVC
+    std::printf("skip -fmacro-prefix-map: the MSVC compatibility build has no such switch\n");
+    static_cast<void>(&same_path);
+#else
+    if (!same_path(__FILE__, "tests/build/codegen_probe.cpp")) {
+        std::printf("FAIL -fmacro-prefix-map: __FILE__ is %s, expected tests/build/codegen_probe.cpp\n", __FILE__);
+        ++failures;
+    } else {
+        std::printf("ok   -fmacro-prefix-map: __FILE__ is relative to the source tree (%s)\n", __FILE__);
+    }
+#endif
     return failures == 0 ? 0 : 1;
 }
