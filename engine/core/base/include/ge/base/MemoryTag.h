@@ -34,7 +34,8 @@
 // Counted so far: HeapAlloc (and the containers on it). operator new is counted
 // from F2.3, which adds its tag-and-size header. The totals stay on in every
 // configuration, Shipping included (principle 7's one exception); per-allocation
-// tracking (leak reports with call stacks) is F2.8, Debug and Development only.
+// tracking (leak reports with call stacks) is in MemoryDebug.h (F2.8), Debug and
+// Development only.
 //
 // The peak is sampled: sample_memory_peaks(), once per frame and at shutdown,
 // compares the current totals with the highest seen. A peak between two samples is
@@ -42,6 +43,7 @@
 // the process's peak, so there are none.
 
 #include "ge/base/Assert.h"
+#include "ge/base/Compiler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
@@ -54,6 +56,14 @@
 #    define GE_MEMORY_DETAIL 1
 #else
 #    define GE_MEMORY_DETAIL 0
+#endif
+
+// Debug only: memory an allocator takes back is overwritten (F2.8, MemoryDebug.h). ASan
+// builds poison it instead.
+#if defined(GE_BUILD_DEBUG) && !GE_ASAN
+#    define GE_MEMORY_FILL 1
+#else
+#    define GE_MEMORY_FILL 0
 #endif
 
 namespace ge {

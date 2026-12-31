@@ -21,11 +21,18 @@ struct Particle {
     float velocity[3];
 };
 
+static_assert(ge::jobs::batch_count(0, 64) == 0);
+static_assert(ge::jobs::batch_count(64, 64) == 1);
+static_assert(ge::jobs::batch_count(65, 64) == 2);
+static_assert(ge::jobs::batch_count(0xFFFF'FFFF, 64) == 0x0400'0000);  // no overflow
+static_assert(ge::jobs::batch_count(0xFFFF'FFFF, 1) == 0xFFFF'FFFF);
+static_assert(ge::jobs::batch_count(1, 0xFFFF'FFFF) == 1);
+
 // --- A frame's work: a data-parallel update and a deterministic sum ---------------------
 
 float update_particles(ge::Span<Particle> particles, float dt)
 {
-    constexpr ge::u32 kBatch = 256;
+    constexpr ge::u32 kBatch = 256;  // a fixed constant: the sum below depends on it (D26)
     const auto count = static_cast<ge::u32>(particles.size());
 
     // D26: one partial sum per batch, combined in batch order, so the total is the same

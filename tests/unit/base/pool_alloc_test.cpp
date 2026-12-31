@@ -258,7 +258,6 @@ TEST_CASE("threads that share a pool never own the same block, and lose none")
     constexpr u32 kRounds = 50'000;
 #endif
     struct Block {
-        std::atomic<u32> owner;
         u32 plain;  // not atomic: TSan reports it if the pool does not order the owners
     };
     struct Case {
@@ -277,22 +276,29 @@ TEST_CASE("threads that share a pool never own the same block, and lose none")
         CAPTURE(what.engine_threads);
         CAPTURE(what.wander);
         SharedPool pool(kTag, sizeof(Block), what.threads * what.held + what.spare, alignof(Block));
+        // Who holds each block, by its number: not in the blocks, because a free block's
+        // memory is the pool's (Debug overwrites it).
+        std::vector<std::atomic<u32>> owners(pool.capacity());
+        const char* first = nullptr;
         {
-            // The memory is not cleared: build each block once. Only the pool touches
-            // its links, so the values stay while a block is free.
-            std::vector<void*> all;
+            std::vector<char*> all;
             all.reserve(pool.capacity());
             for (u32 i = 0; i < pool.capacity(); ++i) {
-                all.push_back(new (pool.allocate()) Block{});
+                all.push_back(static_cast<char*>(pool.allocate()));
             }
-            for (void* block : all) {
+            first = *std::min_element(all.begin(), all.end());
+            for (char* block : all) {
                 pool.deallocate(block);
             }
         }
+        const auto owner_of = [&owners, first](const Block* block) -> std::atomic<u32>& {
+            constexpr usize kStride = ge::detail::pool_stride(sizeof(Block), alignof(Block));
+            return owners[static_cast<usize>(reinterpret_cast<const char*>(block) - first) / kStride];
+        };
         std::atomic<u32> wrong{0};
         std::vector<std::thread> threads;
         for (u32 id = 1; id <= what.threads; ++id) {
-            threads.emplace_back([&pool, &wrong, what, id] {
+            threads.emplace_back([&pool, &wrong, &owner_of, what, id] {
                 if (what.engine_threads) {
                     ge::on_thread_start("pool test");
                 }
@@ -308,14 +314,14 @@ TEST_CASE("threads that share a pool never own the same block, and lose none")
                     for (u32 i = 0; i < what.held; ++i) {
                         Block*& block = held[i];
                         block = static_cast<Block*>(pool.allocate());
-                        if (block->owner.exchange(id, std::memory_order_relaxed) != 0) {
+                        if (owner_of(block).exchange(id, std::memory_order_relaxed) != 0) {
                             wrong.fetch_add(1);
                         }
                         block->plain = id;
                     }
                     for (u32 i = 0; i < what.held; ++i) {
                         Block* block = held[(i + round) % what.held];
-                        if (block->plain != id || block->owner.exchange(0, std::memory_order_relaxed) != id) {
+                        if (block->plain != id || owner_of(block).exchange(0, std::memory_order_relaxed) != id) {
                             wrong.fetch_add(1);
                         }
                         wander();

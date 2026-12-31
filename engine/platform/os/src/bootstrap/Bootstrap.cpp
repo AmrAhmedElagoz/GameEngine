@@ -21,6 +21,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Log.h"
 #include "ge/base/LogWriter.h"
+#include "ge/base/MemoryDebug.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/PageAllocator.h"
 #include "ge/base/Profile.h"
@@ -334,6 +335,10 @@ Result<void> initialize(const OsDesc& desc) noexcept
         {.print_stack = &print_stack_trace, .break_if_debugger_attached = &detail::break_if_debugger_attached});
     set_log_wait_hooks({.wait = &futex_wait_for, .wake_all = &futex_wake_all});
     install_page_allocator(page_allocator_hooks());
+#if GE_MEMORY_DETAIL
+    // stop_steps() leaves these in: the leak report runs after shutdown().
+    memory_debug::set_call_stack_hooks({.capture = &capture_stack_trace, .format = &format_stack_trace});
+#endif
     state.hooks_installed = true;
 
     // 6. Logging: console colors, the debugger's window, the writer thread.

@@ -4,6 +4,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Bits.h"
 #include "ge/base/StackAlloc.h"
+#include "memory/MemoryFill.h"
 #include "memory/PageRegion.h"
 
 namespace ge {
@@ -14,7 +15,8 @@ StackArena::~StackArena()
     detail::page_region_close(m_region, m_tag);
 }
 
-// ASan builds come here for every allocation.
+// ASan builds come here for every allocation, and with Debug builds (F2.8's fill) for
+// every free and pop.
 void* StackArena::allocate_slow(usize size, usize align) noexcept
 {
     GE_ASSERT(size > 0 && has_single_bit(align), "StackArena::allocate({}, {})", size, align);
@@ -44,6 +46,7 @@ void StackArena::deallocate_slow(void* ptr, usize size) noexcept
     if (ptr == m_last && static_cast<char*>(ptr) + size == m_cursor) {
         m_cursor = m_last;
         m_last = nullptr;
+        detail::fill_freed(ptr, size);
         detail::page_region_poison(ptr, size);
     }
 }
@@ -74,6 +77,7 @@ void StackArena::rewind(char* cursor) noexcept
         cursor = m_region.base;
     }
     if (cursor != nullptr) {
+        detail::fill_freed(cursor, static_cast<usize>(m_cursor - cursor));
         detail::page_region_poison(cursor, static_cast<usize>(m_limit - cursor));
     }
     m_cursor = cursor;

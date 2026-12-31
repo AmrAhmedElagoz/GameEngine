@@ -7,6 +7,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
+#include "memory/HeapDebug.h"
 #include "memory/MemoryCounters.h"
 
 #if GE_REPLACE_NEW_DELETE
@@ -53,16 +54,25 @@ GE_FORCEINLINE void* operator_new_block(std::size_t size, std::size_t alignment)
     if (size > ~std::size_t{0} - offset) [[unlikely]] {
         out_of_memory(size, alignment);
     }
-    void* block = alignment <= 16 ? mi_malloc(size + offset) : mi_malloc_aligned(size + offset, alignment);
+    const auto tag = static_cast<MemoryTag>(current_memory_tag());
+    void* block = nullptr;
+    if (memory_debug::heap_watched(memory_debug::kWatchGuardPages)) [[unlikely]] {
+        block = memory_debug::guard_allocate(size + offset, alignment, tag);
+    }
+    if (block == nullptr) [[likely]] {
+        block = alignment <= 16 ? mi_malloc(size + offset) : mi_malloc_aligned(size + offset, alignment);
+    }
     if (block == nullptr) [[unlikely]] {
         out_of_memory(size, alignment);
     }
     void* ptr = static_cast<char*>(block) + offset;
-    const auto tag = static_cast<MemoryTag>(current_memory_tag());
     *operator_new_header(ptr) = OperatorNewHeader{size, static_cast<u32>(offset), static_cast<u16>(tag),
                                                   kOperatorNewMagic};
     count_memory(tag, static_cast<i64>(size), 1);
     GE_PROFILE_ALLOC_NAMED(ptr, size, memory_tag_name(tag));  // F1.5: after the block exists
+    if (memory_debug::heap_watched(memory_debug::kWatchCallStacks)) [[unlikely]] {
+        memory_debug::record_block(ptr, size, tag);
+    }
     return ptr;
 }
 
@@ -77,10 +87,18 @@ GE_FORCEINLINE void operator_delete_block(void* ptr) noexcept
               "the 16 bytes before it were overwritten)",
               ptr);
     const auto tag = static_cast<MemoryTag>(header->tag);
+    if (memory_debug::heap_watched(memory_debug::kWatchCallStacks)) [[unlikely]] {
+        memory_debug::forget_block(ptr);
+    }
     GE_PROFILE_FREE_NAMED(ptr, memory_tag_name(tag));  // F1.5: before the address can be reused
     count_memory(tag, -static_cast<i64>(header->size), -1);
     header->magic = 0;  // a second delete of the same pointer asserts (while the memory is not reused)
-    mi_free(static_cast<char*>(ptr) - header->offset);
+    void* block = static_cast<char*>(ptr) - header->offset;
+    if (memory_debug::heap_watched(memory_debug::kWatchGuardPages) && memory_debug::guard_owns(block)) [[unlikely]] {
+        memory_debug::guard_free(block);
+        return;
+    }
+    mi_free(block);
 }
 
 #    else

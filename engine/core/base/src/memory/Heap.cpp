@@ -10,9 +10,11 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
+#include "memory/HeapDebug.h"
 #include "memory/MemoryCounters.h"
 
 #if GE_ALLOCATOR_MIMALLOC
@@ -47,13 +49,73 @@ GE_FORCEINLINE void on_allocated([[maybe_unused]] void* ptr, usize size, MemoryT
 {
     count_memory(tag, static_cast<i64>(size), 1);
     GE_PROFILE_ALLOC_NAMED(ptr, size, memory_tag_name(tag));
+#if GE_MEMORY_DETAIL
+    if (memory_debug::heap_watched(memory_debug::kWatchCallStacks)) [[unlikely]] {
+        memory_debug::record_block(ptr, size, tag);
+    }
+#endif
 }
 
 // Before the block is released, so another thread cannot reuse the address first.
 GE_FORCEINLINE void on_freeing([[maybe_unused]] void* ptr, usize size, MemoryTag tag) noexcept
 {
+#if GE_MEMORY_DETAIL
+    if (memory_debug::heap_watched(memory_debug::kWatchCallStacks)) [[unlikely]] {
+        memory_debug::forget_block(ptr);
+    }
+#endif
     GE_PROFILE_FREE_NAMED(ptr, memory_tag_name(tag));
     count_memory(tag, -static_cast<i64>(size), -1);
+}
+
+// Guard pages (F2.8). Null, false: the block is the heap's own, always in Profile and
+// Shipping.
+GE_FORCEINLINE void* guarded_allocate([[maybe_unused]] usize size, [[maybe_unused]] usize align,
+                                      [[maybe_unused]] MemoryTag tag) noexcept
+{
+#if GE_MEMORY_DETAIL
+    if (memory_debug::heap_watched(memory_debug::kWatchGuardPages)) [[unlikely]] {
+        return memory_debug::guard_allocate(size, align, tag);
+    }
+#endif
+    return nullptr;
+}
+
+GE_FORCEINLINE bool is_guarded([[maybe_unused]] const void* ptr) noexcept
+{
+#if GE_MEMORY_DETAIL
+    return memory_debug::heap_watched(memory_debug::kWatchGuardPages) && memory_debug::guard_owns(ptr);
+#else
+    return false;
+#endif
+}
+
+GE_FORCEINLINE bool guarded_free([[maybe_unused]] void* ptr) noexcept
+{
+#if GE_MEMORY_DETAIL
+    if (is_guarded(ptr)) [[unlikely]] {
+        memory_debug::guard_free(ptr);
+        return true;
+    }
+#endif
+    return false;
+}
+
+// Before a block is freed with its size: a wrong one is a container's bookkeeping gone
+// wrong. A block can be larger than what was asked for, never smaller.
+GE_FORCEINLINE void check_freed_size([[maybe_unused]] void* ptr, [[maybe_unused]] usize size) noexcept
+{
+#if GE_MEMORY_DETAIL
+    if (is_guarded(ptr)) [[unlikely]] {
+        GE_ASSERT(size == memory_debug::guard_size(ptr), "HeapAlloc: freeing {} bytes at {}, a block of {}", size, ptr,
+                  memory_debug::guard_size(ptr));
+        return;
+    }
+#    if GE_ALLOCATOR_MIMALLOC
+    GE_ASSERT(size <= mi_usable_size(ptr), "HeapAlloc: freeing {} bytes at {}, a block of at most {}", size, ptr,
+              mi_usable_size(ptr));
+#    endif
+#endif
 }
 
 }  // namespace
@@ -84,7 +146,10 @@ void allocation_failed(const char* allocator, usize size, usize align) noexcept
 GE_HEAP_INLINE_ void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
 {
     GE_ASSERT(size > 0 && has_single_bit(align), "heap_allocate({}, {})", size, align);
-    void* ptr = align <= kHeapAlignment ? mi_malloc(size) : mi_malloc_aligned(size, align);
+    void* ptr = guarded_allocate(size, align, tag);
+    if (ptr == nullptr) [[likely]] {
+        ptr = align <= kHeapAlignment ? mi_malloc(size) : mi_malloc_aligned(size, align);
+    }
     if (ptr == nullptr) [[unlikely]] {
         allocation_failed("HeapAlloc", size, align);
     }
@@ -94,7 +159,11 @@ GE_HEAP_INLINE_ void* heap_allocate(usize size, usize align, MemoryTag tag) noex
 
 GE_HEAP_INLINE_ void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept
 {
+    check_freed_size(ptr, size);
     on_freeing(ptr, size, tag);
+    if (guarded_free(ptr)) [[unlikely]] {
+        return;
+    }
     mi_free_sized(ptr, size);  // the size makes the free cheaper (D7)
 }
 
@@ -103,9 +172,14 @@ GE_HEAP_INLINE_ void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexc
 bool heap_try_grow(void* ptr, usize old_size, usize new_size, MemoryTag tag) noexcept
 {
     // Succeeds while the new size fits the block's size class.
-    if (mi_expand(ptr, new_size) == nullptr) {
+    if (is_guarded(ptr) || mi_expand(ptr, new_size) == nullptr) {
         return false;
     }
+#    if GE_MEMORY_DETAIL
+    if (memory_debug::heap_watched(memory_debug::kWatchCallStacks)) [[unlikely]] {
+        memory_debug::resize_block(ptr, new_size);
+    }
+#    endif
     count_memory(tag, static_cast<i64>(new_size) - static_cast<i64>(old_size), 0);
     // Tracy has no resize event: the block is reported freed and allocated again.
     GE_PROFILE_FREE_NAMED(ptr, memory_tag_name(tag));
@@ -118,11 +192,14 @@ bool heap_try_grow(void* ptr, usize old_size, usize new_size, MemoryTag tag) noe
 void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
 {
     GE_ASSERT(size > 0 && has_single_bit(align), "heap_allocate({}, {})", size, align);
+    void* ptr = guarded_allocate(size, align, tag);
+    if (ptr == nullptr) [[likely]] {
 #    if defined(_MSC_VER)
-    void* ptr = _aligned_malloc(size, align <= kHeapAlignment ? kHeapAlignment : align);
+        ptr = _aligned_malloc(size, align <= kHeapAlignment ? kHeapAlignment : align);
 #    else
-    void* ptr = align <= kHeapAlignment ? std::malloc(size) : std::aligned_alloc(align, align_up(size, align));
+        ptr = align <= kHeapAlignment ? std::malloc(size) : std::aligned_alloc(align, align_up(size, align));
 #    endif
+    }
     if (ptr == nullptr) [[unlikely]] {
         allocation_failed("HeapAlloc", size, align);
     }
@@ -132,7 +209,11 @@ void* heap_allocate(usize size, usize align, MemoryTag tag) noexcept
 
 void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept
 {
+    check_freed_size(ptr, size);
     on_freeing(ptr, size, tag);
+    if (guarded_free(ptr)) [[unlikely]] {
+        return;
+    }
 #    if defined(_MSC_VER)
     _aligned_free(ptr);
 #    else
@@ -200,6 +281,17 @@ usize usable_size(void* ptr) noexcept
 }
 #endif
 
+// What a block of the C-style heap is counted with.
+usize block_size(void* ptr) noexcept
+{
+#if GE_MEMORY_DETAIL
+    if (is_guarded(ptr)) [[unlikely]] {
+        return memory_debug::guard_size(ptr);
+    }
+#endif
+    return usable_size(ptr);
+}
+
 }  // namespace
 
 }  // namespace detail
@@ -207,11 +299,14 @@ usize usable_size(void* ptr) noexcept
 void* heap_malloc(usize size, MemoryTag tag) noexcept
 {
     size = size != 0 ? size : 1;
-    void* ptr = detail::c_malloc(size);
+    void* ptr = detail::guarded_allocate(size, detail::kHeapAlignment, tag);
+    if (ptr == nullptr) [[likely]] {
+        ptr = detail::c_malloc(size);
+    }
     if (ptr == nullptr) [[unlikely]] {
         detail::allocation_failed("heap_malloc", size, detail::kHeapAlignment);
     }
-    detail::on_allocated(ptr, detail::usable_size(ptr), tag);
+    detail::on_allocated(ptr, detail::block_size(ptr), tag);
     return ptr;
 }
 
@@ -222,11 +317,16 @@ void* heap_calloc(usize count, usize size, MemoryTag tag) noexcept
     }
     usize bytes = count * size;
     bytes = bytes != 0 ? bytes : 1;
-    void* ptr = detail::c_calloc(bytes);
+    void* ptr = detail::guarded_allocate(bytes, detail::kHeapAlignment, tag);
+    if (ptr != nullptr) [[unlikely]] {
+        std::memset(ptr, 0, bytes);
+    } else {
+        ptr = detail::c_calloc(bytes);
+    }
     if (ptr == nullptr) [[unlikely]] {
         detail::allocation_failed("heap_calloc", bytes, detail::kHeapAlignment);
     }
-    detail::on_allocated(ptr, detail::usable_size(ptr), tag);
+    detail::on_allocated(ptr, detail::block_size(ptr), tag);
     return ptr;
 }
 
@@ -236,6 +336,16 @@ void* heap_realloc(void* ptr, usize size, MemoryTag tag) noexcept
         return heap_malloc(size, tag);
     }
     size = size != 0 ? size : 1;
+#if GE_MEMORY_DETAIL
+    // From or to guard pages: always another block.
+    if (memory_debug::heap_watched(memory_debug::kWatchGuardPages)) [[unlikely]] {
+        void* other = heap_malloc(size, tag);
+        const usize old_size = detail::block_size(ptr);
+        std::memcpy(other, ptr, old_size < size ? old_size : size);
+        heap_free(ptr, tag);
+        return other;
+    }
+#endif
     // Reported freed first: once realloc returns, another thread may get the old
     // address. A failed realloc keeps the block, but out of memory stops the program.
     detail::on_freeing(ptr, detail::usable_size(ptr), tag);
@@ -252,7 +362,10 @@ void heap_free(void* ptr, MemoryTag tag) noexcept
     if (ptr == nullptr) {
         return;
     }
-    detail::on_freeing(ptr, detail::usable_size(ptr), tag);
+    detail::on_freeing(ptr, detail::block_size(ptr), tag);
+    if (detail::guarded_free(ptr)) [[unlikely]] {
+        return;
+    }
     detail::c_free(ptr);
 }
 

@@ -10,10 +10,14 @@
 #include <new>
 #include <sstream>
 #include <string>
+#include <string_view>
 
+#include "ge/base/Allocator.h"
+#include "ge/base/Compiler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/Log.h"
 #include "ge/base/LogWriter.h"
+#include "ge/base/MemoryDebug.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/PageAllocator.h"
 #include "ge/base/Profile.h"
@@ -259,6 +263,51 @@ TEST_CASE("bootstrap: Tracy runs while os does if asked, stops with it, and star
     }
     ge::os::shutdown();
 }
+
+#if GE_MEMORY_DETAIL
+
+namespace {
+
+using BootstrapLeakHeap = ge::HeapAlloc<ge::MemoryTag::jobs>;
+
+// Set once a log line names bootstrap_leak_marker().
+void bootstrap_find_leak_marker(void* user, const ge::LogRecord& record, const char*, usize) noexcept
+{
+    if (std::string_view(record.text, record.text_length).find("bootstrap_leak_marker") != std::string_view::npos) {
+        *static_cast<bool*>(user) = true;
+    }
+}
+
+}  // namespace
+
+// Not in the unnamed namespace and never inlined, so the stack names it.
+GE_NOINLINE void* bootstrap_leak_marker()
+{
+    void* volatile block = BootstrapLeakHeap{}.allocate(64, 16);
+    return block;
+}
+
+TEST_CASE("bootstrap: initialize() gives the leak report its call stacks, and shutdown() leaves them in")
+{
+    ge::memory_debug::set_call_stack_hooks({});  // whatever an earlier test installed
+    ge::memory_debug::begin_leak_check({.call_stacks_one_in = 1});
+    REQUIRE(ge::os::initialize(kHeadless));
+    void* const block = bootstrap_leak_marker();
+    ge::os::shutdown();
+
+    bool named = false;
+    const ge::LogSink sink{.write = &bootstrap_find_leak_marker, .user = &named};
+    REQUIRE(ge::add_log_sink(sink));
+    const ge::memory_debug::LeakReport report = ge::memory_debug::report_leaks();
+    ge::remove_log_sink(sink);
+    CHECK(report.blocks == 1);
+    CHECK(named);
+
+    BootstrapLeakHeap{}.deallocate(block, 64);
+    ge::memory_debug::begin_leak_check();  // stops recording call stacks
+}
+
+#endif  // GE_MEMORY_DETAIL
 
 #if GE_ENABLE_ASSERTS
 

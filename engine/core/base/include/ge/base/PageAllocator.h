@@ -5,8 +5,9 @@
 // base cannot call the OS (layers; R18), so os fills this struct with its own
 // virtual-memory functions (VirtualMemory.h, F5.10) and installs it from
 // os::initialize() (F5.1), before any arena exists, and uninstalls it from
-// os::shutdown(). base's arenas (F2.7) and guard pages (F2.8) reserve and commit
-// through the page_* functions below, never through the hook directly.
+// os::shutdown(). base's arenas (F2.7) reserve and commit through the page_*
+// functions below, never through the hook directly. (Guard pages, F2.8, keep the hook:
+// guarded blocks may outlive os::shutdown().)
 //
 //   // os, inside initialize():
 //   ge::install_page_allocator({
@@ -88,7 +89,7 @@ GE_BASE_API void page_release(void* address, usize size) noexcept;
 [[nodiscard]] GE_BASE_API usize large_page_size() noexcept;
 
 // Reservations alive now, and the address space they hold (sizes as asked for).
-// For the startup and shutdown logs, and the leak report (F2.8).
+// For the startup and shutdown logs.
 struct PageReservationStats {
     i64 count = 0;
     i64 bytes = 0;

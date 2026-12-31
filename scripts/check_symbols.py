@@ -6,10 +6,9 @@
             Shipping checks; it keeps Tracy and in-process symbolization)
 
 Positive controls keep the patterns honest: Debug and Development must show the
-assert functions, every configuration but Shipping must show Tracy, and on Linux
-every configuration but Shipping must show libdwarf in a binary that links
-cpptrace. A family whose code does not exist yet has no control (the debug
-allocator, F2.8: its code goes in namespace ge::memory_debug).
+assert functions and the debug allocator (namespace ge::memory_debug), every
+configuration but Shipping must show Tracy, and on Linux every configuration but
+Shipping must show libdwarf in a binary that links cpptrace.
 
 Symbols, local ones included:
   ELF (Linux)    from the binary's symbol table, read with llvm-nm or nm (-C);
@@ -57,10 +56,10 @@ FAMILIES = [
     Family("assert", re.compile(
         rf"\bge::detail::({ASSERT_FUNCTIONS})\b|^\?\$?({ASSERT_FUNCTIONS})@.*@detail@ge@@"),
            forbidden_in=("Profile", "Shipping"), control_in=("Debug", "Development")),
-    # F2.8 debug features (leak report, guard pages, fill patterns): Debug and
-    # Development only. Not written yet, so there is no positive control.
+    # F2.8 debug features (ge/base/MemoryDebug.h: leak report, call stacks, guard
+    # pages): Debug and Development only.
     Family("debug allocator", re.compile(r"\bge::memory_debug::|@memory_debug@ge@@"),
-           forbidden_in=("Profile", "Shipping")),
+           forbidden_in=("Profile", "Shipping"), control_in=("Debug", "Development")),
     # libdwarf (LGPL-2.1) never reaches a Shipping binary (R24). Its API is
     # dwarf_*, its internals _dwarf_*; libgcc's unwinder defines dwarf_reg_size_table.
     Family("libdwarf", re.compile(r"^_?dwarf_"), forbidden_in=("Shipping",),

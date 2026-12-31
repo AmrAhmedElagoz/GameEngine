@@ -7,6 +7,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
+#include "memory/MemoryFill.h"
 #include "memory/PageRegion.h"
 
 namespace ge::detail {
@@ -35,12 +36,19 @@ void frame_begin_buffer(FrameArena& arena, u64 frame) noexcept
         FrameBuffer& last = frame_active_buffer(arena);
         const auto used = static_cast<usize>(arena.cursor - last.region.base);
         last.peak = last.peak > used ? last.peak : used;
+#if GE_MEMORY_FILL
+        last.used = used;
+#endif
     }
     arena.frame = frame;
     arena.started = true;
     arena.last = nullptr;
     FrameBuffer& buffer = frame_active_buffer(arena);
     PageRegion& region = buffer.region;
+#if GE_MEMORY_FILL
+    fill_freed(region.base, buffer.used);  // before the trim: used is never past peak
+    buffer.used = 0;
+#endif
     if (++buffer.frames == kFrameTrimInterval) {
         if (region.committed / 2 > buffer.peak) {
             page_region_trim(region, buffer.peak, kFrameTag);

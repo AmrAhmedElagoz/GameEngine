@@ -29,7 +29,9 @@
 //     fatal error with a message saying which, never a hang and never a heap fallback.
 //   - A job's result must not depend on which worker ran it or when (D26): parallel
 //     reductions write per-batch partial results and combine them in batch order
-//     (JobRange::batch), never in completion order.
+//     (JobRange::batch), never in completion order. The batch size decides which items
+//     are combined first, so in deterministic code it is a fixed constant, never derived
+//     from timing or from the number of workers.
 //   - Jobs that touch SDL or windows run on the main thread (run_on_main).
 //
 // Exports: jobs has no sources yet, so no generated ge/jobs/api.h. The implementation
@@ -38,6 +40,7 @@
 #include <atomic>
 #include <type_traits>
 
+#include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Result.h"
@@ -185,15 +188,21 @@ struct JobRange {
     u32 batch = 0;
 };
 
+// The number of batches parallel_for makes. batch_size must not be 0. Correct for every
+// count: rounding up with count + batch_size - 1 would overflow near 2^32.
 [[nodiscard]] constexpr u32 batch_count(u32 count, u32 batch_size) noexcept
 {
-    return batch_size == 0 ? 0 : (count + batch_size - 1) / batch_size;
+    GE_ASSERT(batch_size != 0);
+    return count / batch_size + (count % batch_size != 0 ? 1 : 0);
 }
 
 // Calls fn once per batch of batch_size items, on several workers at once, and
 // returns when every batch has run. The calling thread takes batches too. fn may
 // capture anything by reference: it is never copied. Each call gets its own range,
 // so fn must be safe to call concurrently.
+//
+// A loop queues at most one job per worker, not one per batch: each takes the next batch
+// until none is left. So the number of batches is not limited by JobsDesc::queue_capacity.
 template <class Fn>
     requires std::is_invocable_v<const Fn&, JobRange>
 void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority = Priority::high) noexcept;

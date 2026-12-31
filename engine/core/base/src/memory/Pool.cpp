@@ -16,6 +16,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/PoolAlloc.h"
 #include "ge/base/SharedPool.h"
+#include "memory/MemoryFill.h"
 
 #if GE_ASAN
 #    include <sanitizer/asan_interface.h>
@@ -190,6 +191,8 @@ void Pool::deallocate_checked(void* ptr) noexcept
         auto* guarded = static_cast<GuardedFreeBlock*>(ptr);
         GE_ASSERT(guarded->guard != pool_guard(ptr), "Pool: a block of {} bytes was freed twice", m_block_size);
         guarded->guard = pool_guard(ptr);
+        detail::fill_freed(guarded + 1,
+                           m_block_size > sizeof(GuardedFreeBlock) ? m_block_size - sizeof(GuardedFreeBlock) : 0);
     }
 #endif
     block->next = m_free;
@@ -203,9 +206,10 @@ void Pool::reset() noexcept
     m_cursor = nullptr;
     m_limit = nullptr;
     m_chunk = nullptr;
-#if GE_ASAN
+#if GE_ASAN || GE_MEMORY_FILL
     const usize blocks_bytes = blocks_per_chunk() * m_stride;
     for (PoolChunk* chunk = m_first; chunk != nullptr; chunk = chunk->next) {
+        detail::fill_freed(reinterpret_cast<char*>(chunk) + chunk_data_offset(), blocks_bytes);
         pool_poison(reinterpret_cast<char*>(chunk) + chunk_data_offset(), blocks_bytes);
     }
 #endif
@@ -343,6 +347,7 @@ void SharedPool::check_deallocate(void* ptr, u32 index) noexcept
     GE_ASSERT(m_links[index].exchange(kNoBlock, std::memory_order_relaxed) == kAllocated,
               "SharedPool: a block of {} bytes was freed twice", m_block_size);
 #endif
+    detail::fill_freed(ptr, m_block_size);
     pool_poison(ptr, m_stride);
 }
 

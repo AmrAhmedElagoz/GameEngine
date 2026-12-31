@@ -35,7 +35,8 @@
 // - One arena is used by one thread at a time; nothing is locked. A per-fiber
 //   scratch arena (F6.9) moves with its fiber, which is fine.
 // - Popping invalidates every block allocated after the marker. In ASan builds that
-//   memory is poisoned, so a use after the pop is reported.
+//   memory is poisoned, so a use after the pop is reported; Debug builds overwrite it
+//   (MemoryDebug.h).
 // - Running out of memory is fatal (D20), as everywhere in the engine.
 //
 // The inline path of allocate and of a pop is a few
@@ -99,7 +100,7 @@ public:
 
     GE_FORCEINLINE void deallocate(void* ptr, usize size) noexcept
     {
-#if GE_ASAN
+#if GE_ASAN || GE_MEMORY_FILL
         deallocate_slow(ptr, size);
 #else
         if (ptr == m_last && static_cast<char*>(ptr) + size == m_cursor) {
@@ -143,7 +144,7 @@ public:
     // Closes the innermost scope: frees everything allocated since its push().
     GE_FORCEINLINE void pop(const StackMarker& marker) noexcept
     {
-#if !GE_ASAN
+#if !GE_ASAN && !GE_MEMORY_FILL
         // No cursor: the marker is from before the arena had memory.
         bool inline_pop = marker.cursor != nullptr && marker.depth == m_depth;
 #    if GE_ENABLE_ASSERTS

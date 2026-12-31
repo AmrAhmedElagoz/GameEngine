@@ -32,7 +32,8 @@
 //      as os::Thread does for every other engine thread.
 //   5. base's hooks: asserts print the call stack (StackTrace.h) and break into an
 //      attached debugger; the log writer sleeps on the futex (Futex.h); base's page
-//      allocator goes to VirtualMemory.h (F2.7).
+//      allocator goes to VirtualMemory.h (F2.7); in Debug and Development, the leak
+//      report gets its call stacks (ge/base/MemoryDebug.h, F2.8).
 //   6. Logging: console colors when stderr is a terminal that shows them (and NO_COLOR
 //      is not set), the debugger's output window on Windows while a debugger is
 //      attached, and the writer thread (an os::Thread named "log writer").
@@ -43,7 +44,8 @@
 //
 // shutdown() undoes these in reverse order. It also samples the memory peaks
 // (MemoryTag.h) and uninstalls the page allocator, which asserts that every
-// reservation made through base was released.
+// reservation made through base was released. The leak report's call stack hooks stay
+// installed, because the report runs after shutdown().
 //
 // Rules
 //   - Once per process, on the main thread, before any other engine thread starts;
@@ -51,8 +53,9 @@
 //     (asserted). The program may start again after shutdown(); tests do. Tracy does
 //     not start a second time: the second run is without the profiler.
 //   - If a step fails, initialize() undoes the steps before it and returns the error:
-//     the program is as before the call, and may try again with other options. Only
-//     Tracy stays off, if the failing step was SDL (the last one).
+//     the program is as before the call, and may try again with other options. If the
+//     failing step was SDL (the last one), Tracy stays off and the leak report's hooks
+//     stay installed.
 //   - Without initialize(), base still works on its own: log lines go straight to
 //     stderr from the thread that logs, and asserts print no call stack.
 

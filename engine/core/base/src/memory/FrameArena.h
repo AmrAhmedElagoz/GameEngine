@@ -15,6 +15,9 @@ struct FrameBuffer {
     PageRegion region;
     usize peak = 0;  // the most bytes a frame used since the last look (FrameArena.cpp)
     u32 frames = 0;  // frames since then
+#if GE_MEMORY_FILL
+    usize used = 0;  // by the frame it was last used for: overwritten when it is used again
+#endif
 };
 
 // Constant-initialized and trivially destructible, so it can be a constinit

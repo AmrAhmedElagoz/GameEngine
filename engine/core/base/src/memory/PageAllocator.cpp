@@ -8,6 +8,7 @@
 #include "ge/base/Bits.h"
 #include "ge/base/FiberContext.h"
 #include "memory/FrameArena.h"
+#include "memory/PageAllocatorInternal.h"
 
 namespace ge {
 namespace {
@@ -69,6 +70,13 @@ void uninstall_page_allocator() noexcept
     g_page_hooks_installed.store(false, std::memory_order_release);
     g_page_hooks = PageAllocatorHooks{};
 }
+
+#if GE_MEMORY_DETAIL
+const PageAllocatorHooks& detail::page_allocator_hooks() noexcept
+{
+    return g_page_hooks;
+}
+#endif
 
 bool page_allocator_installed() noexcept
 {
