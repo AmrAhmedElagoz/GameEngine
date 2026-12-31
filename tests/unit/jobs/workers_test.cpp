@@ -74,7 +74,7 @@ TEST_CASE("jobs: shutdown never loses a wake, also at the moment a worker goes t
     // fall asleep, so that some wakes come between its last check and its sleep.
     const JobsTestOs os;
     for (u32 round = 0; round < 3000; ++round) {
-        REQUIRE(ge::jobs::initialize({.workers = 1 + round % 4}));
+        REQUIRE(ge::jobs::initialize({.workers = 1 + round % 4, .small_fibers = 0, .large_fibers = 0}));
         const auto start = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() - start < std::chrono::nanoseconds(round % 1000 * 100)) {
         }
@@ -97,6 +97,28 @@ TEST_CASE("jobs: JobsDesc::workers is used as given, up to kMaxWorkers")
     REQUIRE_FALSE(too_many);
     CHECK(too_many.error().code == ge::ErrorCode::invalid_argument);
     CHECK_FALSE(ge::jobs::is_initialized());
+}
+
+TEST_CASE("jobs: fibers and stacks out of range are refused; without memory for the stacks nothing starts")
+{
+    const JobsTestOs os;
+    const ge::i64 bytes = jobs_test_bytes();
+    const auto fails_with = [&](const JobsDesc& desc, ge::ErrorCode code) {
+        const ge::Result<void> started = ge::jobs::initialize(desc);
+        REQUIRE_FALSE(started);
+        CHECK(started.error().code == code);
+        CHECK_FALSE(ge::jobs::is_initialized());
+        CHECK(jobs_test_bytes() == bytes);
+    };
+    fails_with({.small_fibers = ge::jobs::kMaxFibers + 1}, ge::ErrorCode::invalid_argument);
+    fails_with({.large_fibers = ge::jobs::kMaxFibers + 1}, ge::ErrorCode::invalid_argument);
+    fails_with({.small_stack = ge::jobs::kMinFiberStack - 1}, ge::ErrorCode::invalid_argument);
+    fails_with({.small_stack = ge::usize{65536}, .large_stack = ge::usize{32768}}, ge::ErrorCode::invalid_argument);
+    // The small fibers fit, the large ones do not: more than the address space.
+    fails_with({.workers = 2, .large_stack = ge::usize{1} << 48}, ge::ErrorCode::out_of_memory);
+
+    REQUIRE(ge::jobs::initialize({.workers = 2, .small_fibers = 0, .large_fibers = 0}));  // enough to run
+    ge::jobs::shutdown();
 }
 
 #if !defined(_WIN32)

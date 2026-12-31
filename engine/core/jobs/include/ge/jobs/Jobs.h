@@ -2,9 +2,9 @@
 
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
-// worker_count() (F6.2). Everything else is declared only, and using it fails to link.
-// The example, tests/build/api_draft/jobs_example.cpp, is compiled in every build but
-// not linked yet.
+// worker_count() (F6.2), with the fiber pool behind them (F6.3). Everything else is
+// declared only, and using it fails to link. The example,
+// tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
 // on a fiber. A Counter tracks a group of jobs; wait() parks the calling job's fiber
@@ -54,6 +54,9 @@ namespace ge::jobs {
 
 // The most workers JobsDesc may ask for, as many as os::CpuSet has CPUs.
 inline constexpr u32 kMaxWorkers = 1024;
+// The most fibers, and the smallest stack, that JobsDesc may ask for.
+inline constexpr u32 kMaxFibers = 32768;
+inline constexpr usize kMinFiberStack = 16 * usize{1024};
 
 struct JobsDesc {
     // Worker threads besides the main thread, which takes part (F6.2). 0: one per usable
@@ -62,8 +65,13 @@ struct JobsDesc {
     // kMaxWorkers. A cvar overrides it once F3.11 exists.
     u32 workers = 0;
 
-    // Fiber pool (F6.3). Stack sizes are what a normal build needs; sanitizer builds
-    // enlarge them (os::FiberDesc). Each job picks small or large (JobOptions::stack).
+    // Fiber pool (F6.3): how many jobs of each stack size can wait at once. One more is
+    // a fatal error. The fibers that the threads themselves run on come on top, so these
+    // numbers mean the same on every CPU. At most kMaxFibers each.
+    //
+    // Stack sizes are what a normal build needs, at least kMinFiberStack, and large_stack
+    // is not below small_stack; sanitizer builds enlarge them (os::FiberDesc). Each job
+    // picks small or large (JobOptions::stack).
     u32 small_fibers = 128;
     usize small_stack = 64 * usize{1024};
     u32 large_fibers = 16;
@@ -87,7 +95,7 @@ struct JobsDesc {
 // On the main thread, after os::initialize(). Starts the workers, creates the fiber
 // pool and makes the calling code a fiber that only the main thread resumes. Fails
 // with out_of_memory or the OS's code when threads or stacks can't be created, or
-// invalid_argument (more than kMaxWorkers), after undoing what it did.
+// invalid_argument (a JobsDesc value out of its range), after undoing what it did.
 GE_JOBS_API Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
 // On the main thread, outside any job, after every Counter has reached 0. Waits until no
@@ -259,8 +267,10 @@ private:
 
 // --- High-water marks (F6.12) -------------------------------------------------------------
 
-// The most job slots or fibers in use at once since initialize(), beside the capacity
-// from JobsDesc. Running out is fatal, so set JobsDesc from these, with room to spare.
+// The most job slots in use at once since initialize(), beside the capacity from
+// JobsDesc. For fibers, the smallest JobsDesc::small_fibers or large_fibers that would
+// have been enough: 0 if the threads' own ones were. Running out is fatal, so set JobsDesc
+// from these, with room to spare.
 struct HighWaterMark {
     u32 peak = 0;
     u32 capacity = 0;
