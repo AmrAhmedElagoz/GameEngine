@@ -119,18 +119,21 @@ std::vector<JobsTestThread> jobs_test_workers()
         if (thread.name.starts_with("worker ")) {
             const auto tid = static_cast<pid_t>(std::stol(entry.path().filename().string()));
             CPU_ZERO(&thread.cpus);
-            REQUIRE(sched_getaffinity(tid, sizeof(thread.cpus), &thread.cpus) == 0);
-            workers.push_back(thread);
+            if (sched_getaffinity(tid, sizeof(thread.cpus), &thread.cpus) == 0) {  // else it has just ended
+                workers.push_back(thread);
+            }
         }
     }
     return workers;
 }
 
-// A thread names itself, so its name may come a little after initialize() returned.
+// Waits until there are exactly count: a thread names itself, so its name may come a
+// little after initialize() returned, and the kernel lists a thread for a moment after
+// it was joined.
 std::vector<JobsTestThread> jobs_test_wait_for_workers(u32 count)
 {
     std::vector<JobsTestThread> workers = jobs_test_workers();
-    for (int i = 0; i < 5000 && workers.size() < count; ++i) {
+    for (int i = 0; i < 5000 && workers.size() != count; ++i) {
         ge::os::this_thread::sleep(1'000'000);
         workers = jobs_test_workers();
     }
@@ -182,7 +185,7 @@ TEST_CASE("jobs: the workers' names and CPUs, as the OS sees them")
     REQUIRE(sched_getaffinity(0, sizeof(main_during), &main_during) == 0);
     CHECK(CPU_EQUAL(&main_before, &main_during));
     ge::jobs::shutdown();
-    CHECK(jobs_test_workers().empty());
+    CHECK(jobs_test_wait_for_workers(0).empty());
 }
 
 TEST_CASE("jobs: when threads run out, initialize fails and undoes what it did")
