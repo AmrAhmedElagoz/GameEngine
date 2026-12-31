@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2, F6.3). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.4). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -8,6 +8,8 @@
 #include "WorkerPlan.h"
 #include "ge/base/Allocator.h"
 #include "ge/base/Assert.h"
+#include "ge/base/Bits.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/Log.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/jobs/Jobs.h"
@@ -19,15 +21,20 @@ GE_DECLARE_LOG_CATEGORY(jobs);
 GE_DEFINE_LOG_CATEGORY(jobs, info);
 
 namespace ge::jobs {
+
+constinit detail::Scheduler detail::g_scheduler;
+
 namespace {
 
+using detail::g_scheduler;
+using detail::JobDeque;
 using detail::JobFiber;
+using detail::JobSlot;
+using detail::kPriorities;
 using detail::Scheduler;
 using detail::Worker;
 using detail::WorkerPlan;
 using WorkerHeap = HeapAlloc<MemoryTag::jobs>;
-
-constinit Scheduler g_scheduler;
 
 // Free small fibers that each thread keeps for itself. Measured (jobs/KT.md, 2026-12-31):
 // when every thread takes and frees fibers all the time, 4 cost a tenth of none; with a
@@ -53,29 +60,47 @@ void free_workers(Worker* workers, u32 count) noexcept
     WorkerHeap{}.deallocate(workers, count * sizeof(Worker));
 }
 
-// A worker's loop, until shutdown().
-void run_worker(Worker& worker) noexcept
+// One block for the deques of all threads and the injection queues.
+usize slots_bytes(u32 threads, u32 capacity) noexcept
 {
-    for (;;) {
-        // Read before stopping: shutdown() sets that first, so a wake between the two
-        // reads changes the word and the futex does not sleep.
-        const u32 seen = worker.wake_word.load(std::memory_order_acquire);
-        if (g_scheduler.stopping.load(std::memory_order_acquire)) {
-            return;
+    return usize{threads + 1} * kPriorities * capacity * sizeof(JobSlot);
+}
+
+void create_queues(Scheduler& scheduler, u32 capacity) noexcept
+{
+    const u32 threads = scheduler.worker_count + 1;
+    void* const memory = WorkerHeap{}.allocate(slots_bytes(threads, capacity), GE_CACHE_LINE);
+    scheduler.slots = static_cast<u64*>(memory);
+    scheduler.queue_capacity = capacity;
+    scheduler.mask_words = (threads + 63) / 64;
+    u64* next = scheduler.slots;
+    for (u32 i = 0; i < threads; ++i) {
+        for (JobDeque& deque : scheduler.workers[i].deques) {
+            deque.init(next, capacity);
+            next += usize{capacity} * JobDeque::kWords;
         }
-        os::futex_wait(worker.wake_word, seen);
+    }
+    for (detail::InjectionQueue& queue : scheduler.injected) {
+        queue.init(reinterpret_cast<JobSlot*>(next), capacity);
+        next += usize{capacity} * JobDeque::kWords;
     }
 }
 
-// What every fiber of the pools runs. The loop is on the job fibers, not on the thread's
-// own stack, so a job that never waits needs no switch (F6.4). A fiber goes back to the
+void free_queues(Scheduler& scheduler) noexcept
+{
+    WorkerHeap{}.deallocate(scheduler.slots, slots_bytes(scheduler.worker_count + 1, scheduler.queue_capacity));
+    scheduler.slots = nullptr;
+}
+
+// What every small fiber runs. The loop is on the job fibers, not on the thread's own
+// stack, so a job that never waits needs no switch. A fiber goes back to the
 // pool when its thread ends, and the next thread that takes it continues here.
 void job_fiber_main(void* user_data, void* message)
 {
     JobFiber& self = *static_cast<JobFiber*>(user_data);
     for (;;) {
         Worker& worker = *static_cast<Worker*>(message);
-        run_worker(worker);
+        run_worker(worker, self);
         message = os::switch_fiber(self.fiber, worker.thread_fiber, &self);
     }
 }
@@ -86,6 +111,7 @@ void worker_main(void* user_data)
     if (!worker.thread_fiber.adopt_thread()) {
         ge::detail::fatal_error("Fatal: a job worker's thread could not become a fiber");
     }
+    current_fiber_context()->job_worker = &worker;
     JobFiber& first = g_scheduler.small_fibers.take(worker.small_fibers);
     void* const last = os::switch_fiber(worker.thread_fiber, first.fiber, &worker);
     g_scheduler.small_fibers.put(worker.small_fibers, *static_cast<JobFiber*>(last));
@@ -107,7 +133,7 @@ Result<void> create_fibers(Scheduler& scheduler, const JobsDesc& desc) noexcept
         return small;
     }
     return scheduler.large_fibers.create({
-        .entry = &job_fiber_main,
+        .entry = &detail::large_fiber_main,
         .stack = JobStack::large,
         .stack_size = desc.large_stack,
         .waiting = desc.large_fibers,
@@ -131,7 +157,7 @@ Result<void> start_worker(Worker& worker, const WorkerPlan& plan) noexcept
 // Undoes initialize(), also when only some of the threads have started.
 void stop_workers(Scheduler& scheduler) noexcept
 {
-    scheduler.stopping.store(true, std::memory_order_release);
+    scheduler.stopping.store(true, std::memory_order_seq_cst);
     for (u32 i = 1; i <= scheduler.worker_count; ++i) {
         Worker& worker = scheduler.workers[i];
         if (!worker.thread.is_empty()) {
@@ -149,6 +175,8 @@ void stop_workers(Scheduler& scheduler) noexcept
     scheduler.small_fibers.destroy();
     scheduler.large_fibers.destroy();
     scheduler.workers[0].thread_fiber.destroy();
+    current_fiber_context()->job_worker = nullptr;
+    free_queues(scheduler);
     free_workers(scheduler.workers, scheduler.worker_count + 1);
     scheduler.workers = nullptr;
     scheduler.worker_count = 0;
@@ -171,6 +199,11 @@ bool is_valid(const JobsDesc& desc) noexcept
         GE_LOG(jobs, error,
                "JobsDesc::small_stack is {} and large_stack {}; the least is {}, and large not below small",
                desc.small_stack, desc.large_stack, kMinFiberStack);
+        return false;
+    }
+    if (desc.queue_capacity == 0 || desc.queue_capacity > kMaxQueueCapacity) {
+        GE_LOG(jobs, error, "JobsDesc::queue_capacity is {}; it must be 1 to {}", desc.queue_capacity,
+               kMaxQueueCapacity);
         return false;
     }
     return true;
@@ -210,6 +243,8 @@ Result<void> initialize(const JobsDesc& desc) noexcept
     scheduler.workers = allocate_workers(plan.worker_count + 1);
     scheduler.worker_count = plan.worker_count;
     scheduler.main_thread_id = os::this_thread::id();
+    create_queues(scheduler, bit_ceil(desc.queue_capacity));
+    current_fiber_context()->job_worker = &scheduler.workers[0];
 
     Result<void> started = scheduler.workers[0].thread_fiber.adopt_thread();
     if (started) {
@@ -236,8 +271,8 @@ void shutdown() noexcept
     }
     GE_ASSERT(os::this_thread::id() == g_scheduler.main_thread_id,
               "jobs::shutdown() must run on the thread that called jobs::initialize()");
-    g_scheduler.initialized.store(false, std::memory_order_release);
     stop_workers(g_scheduler);
+    g_scheduler.initialized.store(false, std::memory_order_release);  // the last jobs may still call run()
 }
 
 bool is_initialized() noexcept

@@ -2,8 +2,9 @@
 
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
-// worker_count() (F6.2), with the fiber pool behind them (F6.3). Everything else is
-// declared only, and using it fails to link. The example,
+// worker_count() (F6.2, F6.3), run() and Counter's add(), done() and value() (F6.4).
+// Everything else, wait() first of all, is declared only, and using it fails to link.
+// Until F6.5, poll Counter::value() to see that jobs have finished. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
@@ -38,6 +39,7 @@
 //   - Jobs that touch SDL or windows run on the main thread (run_on_main).
 
 #include <atomic>
+#include <cstring>
 #include <type_traits>
 
 #include "ge/base/Assert.h"
@@ -57,6 +59,7 @@ inline constexpr u32 kMaxWorkers = 1024;
 // The most fibers, and the smallest stack, that JobsDesc may ask for.
 inline constexpr u32 kMaxFibers = 32768;
 inline constexpr usize kMinFiberStack = 16 * usize{1024};
+inline constexpr u32 kMaxQueueCapacity = 65536;
 
 struct JobsDesc {
     // Worker threads besides the main thread, which takes part (F6.2). 0: one per usable
@@ -78,7 +81,9 @@ struct JobsDesc {
     usize large_stack = 512 * usize{1024};
 
     // Job slots: each worker's deque, the shared injection queue and the main thread's
-    // queue hold this many. Queued jobs beyond it are a fatal error.
+    // queue hold this many jobs of each priority. Queued jobs beyond it are a fatal error.
+    // 1 to kMaxQueueCapacity, rounded up to a power of two. A slot takes 64 bytes, and
+    // memory only once it is used.
     u32 queue_capacity = 4096;
 
     // Hybrid CPUs (F5.13): each worker stays on performance or on efficiency cores.
@@ -160,9 +165,7 @@ public:
     [[nodiscard]] u32 value() const noexcept { return m_value.load(std::memory_order_acquire); }
 
 private:
-    std::atomic<u32> m_value{0};
-    std::atomic<u32> m_lock{0};  // guards m_waiters
-    void* m_waiters = nullptr;   // parked fibers
+    std::atomic<u32> m_value{0};  // F6.5 adds the parked fibers
 };
 
 // Queues jobs; returns at once. counter (optional) goes up by jobs.size() before any
@@ -295,9 +298,21 @@ namespace detail {
 
 using InlineInvoke = void (*)(const void* capture);
 
-// Copies size bytes of capture into a queue slot (on the main thread's queue if
-// on_main), with invoke to call it.
-GE_JOBS_API void run_inline(InlineInvoke invoke, const void* capture, usize size, const JobOptions& options,
+// A capture in a buffer of the queue slot's size, so that copying it into the slot is a
+// few moves and not a memcpy of a size only known at run time.
+struct alignas(16) InlineCapture {
+    unsigned char bytes[kInlineCaptureBytes];
+
+    template <class Fn>
+    explicit InlineCapture(const Fn& fn) noexcept
+    {
+        std::memcpy(bytes, &fn, sizeof(Fn));
+    }
+};
+
+// Queues a job (on the main thread's queue if on_main) that calls invoke with a copy of
+// capture.
+GE_JOBS_API void run_inline(InlineInvoke invoke, const InlineCapture& capture, const JobOptions& options,
                             Counter* counter, bool on_main) noexcept;
 
 using RangeInvoke = void (*)(const void* fn, JobRange range);
@@ -334,7 +349,7 @@ template <class Fn>
 void run(const Fn& fn, Counter* counter, const JobOptions& options) noexcept
 {
     detail::check_inline_capture<Fn>();
-    detail::run_inline(&detail::invoke_inline<Fn>, &fn, sizeof(Fn), options, counter, false);
+    detail::run_inline(&detail::invoke_inline<Fn>, detail::InlineCapture(fn), options, counter, false);
 }
 
 template <class Fn>
@@ -342,7 +357,7 @@ template <class Fn>
 void run_on_main(const Fn& fn, Counter* counter) noexcept
 {
     detail::check_inline_capture<Fn>();
-    detail::run_inline(&detail::invoke_inline<Fn>, &fn, sizeof(Fn), JobOptions{}, counter, true);
+    detail::run_inline(&detail::invoke_inline<Fn>, detail::InlineCapture(fn), JobOptions{}, counter, true);
 }
 
 template <class Fn>

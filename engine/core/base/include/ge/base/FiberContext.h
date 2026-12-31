@@ -71,6 +71,10 @@ struct FiberContext {
     detail::FrameArenaHot* frame_arena = nullptr;
 
     void* scratch_allocator = nullptr;  // F2: this fiber's scratch allocator, or none
+
+    // The job system's data of the running thread, set by jobs like frame_arena (F6.4).
+    // Null on threads that are not workers, and before jobs::initialize().
+    void* job_worker = nullptr;
     LogContext log;
 };
 

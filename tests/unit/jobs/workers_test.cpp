@@ -74,7 +74,8 @@ TEST_CASE("jobs: shutdown never loses a wake, also at the moment a worker goes t
     // fall asleep, so that some wakes come between its last check and its sleep.
     const JobsTestOs os;
     for (u32 round = 0; round < 3000; ++round) {
-        REQUIRE(ge::jobs::initialize({.workers = 1 + round % 4, .small_fibers = 0, .large_fibers = 0}));
+        REQUIRE(ge::jobs::initialize(
+            {.workers = 1 + round % 4, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 64}));
         const auto start = std::chrono::steady_clock::now();
         while (std::chrono::steady_clock::now() - start < std::chrono::nanoseconds(round % 1000 * 100)) {
         }
