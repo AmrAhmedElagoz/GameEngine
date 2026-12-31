@@ -6,7 +6,7 @@
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
 // on a fiber. A Counter tracks a group of jobs; wait() parks the calling job's fiber
-// until the counter drops, and the worker runs other jobs meanwhile.
+// until the counter is at 0, and the worker runs other jobs meanwhile.
 //
 //   ge::jobs::Counter done;
 //   ge::jobs::run([&mesh] { build_bounds(mesh); }, &done);        // capture <= 48 bytes
@@ -127,7 +127,7 @@ public:
     ~Counter();
 
     // Work that is not a job (an I/O completion, F6.10): add() before it starts,
-    // done() when it ends. done() resumes the waiters whose target is reached.
+    // done() when it ends. The done() that reaches 0 resumes the waiters.
     void add(u32 count = 1) noexcept;
     void done(u32 count = 1) noexcept;
 
@@ -137,7 +137,7 @@ public:
 private:
     std::atomic<u32> m_value{0};
     std::atomic<u32> m_lock{0};  // guards m_waiters
-    void* m_waiters = nullptr;   // parked fibers, each with its target
+    void* m_waiters = nullptr;   // parked fibers
 };
 
 // Queues jobs; returns at once. counter (optional) goes up by jobs.size() before any
@@ -155,11 +155,13 @@ template <class Fn>
     requires std::is_invocable_v<const Fn&>
 void run(const Fn& fn, Counter* counter = nullptr, const JobOptions& options = {}) noexcept;
 
-// Until counter's value is at most target. In a job, and on the main thread, the
-// fiber parks and the thread runs other jobs; the main thread's code always resumes
-// on the main thread, a job's on any worker. On any other engine thread (the I/O
-// thread) the thread sleeps on the futex.
-void wait(Counter& counter, u32 target = 0) noexcept;
+// Until counter is at 0. In a job, and on the main thread, the fiber parks and the
+// thread runs other jobs; the main thread's code always resumes on the main thread, a
+// job's on any worker. On any other engine thread (the I/O thread) the thread sleeps
+// on the futex. To wait for part of a group, give that part its own Counter: with only
+// 0 to wait for, exactly one done() is the last, and no other touches the counter
+// after its own decrement, so the waiter may destroy it (jobs/KT.md, 2026-12-31).
+void wait(Counter& counter) noexcept;
 
 // Runs jobs and waits for them; the calling thread runs some of them itself.
 void run_and_wait(Span<const JobDecl> jobs) noexcept;

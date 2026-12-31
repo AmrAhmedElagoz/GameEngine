@@ -97,6 +97,24 @@ if(GE_COMPILER_GNU_LIKE)
     add_compile_options("$<${ge_c_cxx}:-fno-omit-frame-pointer;-mno-omit-leaf-frame-pointer>")
 endif()
 
+# U10: __FILE__ is relative to the source tree (engine/core/base/...), so no binary
+# carries the build machine's folders in its log, assert or profiler strings, and
+# messages don't depend on where the tree is (clang-cl writes backslashes). Macros
+# only: -ffile-prefix-map would also rewrite the debug info, and local debuggers would
+# stop finding the sources. It changes no generated code. MSVC has no documented
+# equivalent and keeps full paths. Checked by build.codegen_probe and, on Linux,
+# build.binary_policy.
+# Exception: outside Shipping, EXCEPTION_SOURCES targets (GE_EXCEPTIONS) keep the full
+# path. The stack trace wrapper is one, and it takes the source root from its own
+# __FILE__ to shorten the paths it reads from the debug info. Shipping has no
+# symbols to look up (R24), so there the flag reaches every target.
+set(ge_relative_file "$<AND:${ge_c_cxx},$<NOT:$<AND:$<BOOL:$<TARGET_PROPERTY:GE_EXCEPTIONS>>,$<NOT:$<CONFIG:Shipping>>>>>")
+if(GE_COMPILER_GNU_LIKE)
+    add_compile_options("$<${ge_relative_file}:-fmacro-prefix-map=${PROJECT_SOURCE_DIR}/=>")
+elseif(GE_COMPILER_CLANG_CL)
+    add_compile_options("$<${ge_relative_file}:/clang:-fmacro-prefix-map=${PROJECT_SOURCE_DIR}/=>")
+endif()
+
 # Sanitizers (F0.5). They reach the dependencies too. Without
 # -fno-sanitize-recover UBSan prints its finding and the program still exits with
 # 0, so the tests would pass (checked by build.ubsan_stops).
