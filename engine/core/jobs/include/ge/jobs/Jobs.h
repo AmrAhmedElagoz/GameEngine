@@ -1,7 +1,7 @@
 #pragma once
 
-// The job system (F6). DRAFT FOR THE F6.1 API REVIEW: declared, not implemented.
-// The questions for the review are in jobs/KT.md (Open questions). The example,
+// The job system (F6). The API is reviewed (F6.1) and declared here, NOT IMPLEMENTED YET
+// (F6.2 on). The review's questions and answers are in jobs/KT.md. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
@@ -24,9 +24,10 @@
 //     (below). The full list is in jobs/KT.md, Gotchas. Code on the main thread is the
 //     exception: it stays on the main thread (initialize() makes it a fiber that only
 //     the main thread resumes).
-//   - Nothing here allocates after initialize() or fails: jobs, fibers and wait-list
-//     entries come from fixed pools sized by JobsDesc. Running out of any of them is a
-//     fatal error with a message saying which, never a hang and never a heap fallback.
+//   - Nothing here allocates after initialize() or fails: jobs and fibers come from fixed
+//     pools sized by JobsDesc, and a parked fiber is its own wait-list entry. Running out
+//     of either is a fatal error with a message saying which, never a hang and never a
+//     heap fallback. high_water_marks() shows how close a run came.
 //   - A job's result must not depend on which worker ran it or when (D26): parallel
 //     reductions write per-batch partial results and combine them in batch order
 //     (JobRange::batch), never in completion order. The batch size decides which items
@@ -64,8 +65,8 @@ struct JobsDesc {
     u32 large_fibers = 16;
     usize large_stack = 512 * usize{1024};
 
-    // Job slots: each worker's deque and the shared injection queue hold this many.
-    // Queued jobs beyond it are a fatal error.
+    // Job slots: each worker's deque, the shared injection queue and the main thread's
+    // queue hold this many. Queued jobs beyond it are a fatal error.
     u32 queue_capacity = 4096;
 
     // Hybrid CPUs (F5.13): high-priority jobs prefer performance cores, efficiency
@@ -82,9 +83,10 @@ struct JobsDesc {
 // undoing what it did.
 Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
-// On the main thread, outside any job, after every Counter has reached 0. Runs the
-// jobs still queued, joins the workers and frees the stacks; asserts that
-// MemoryTag::jobs holds no bytes afterwards (F6.13).
+// On the main thread, outside any job, after every Counter has reached 0. Waits until no
+// I/O callback is running (one may still be inside done(), F6.10), runs the jobs still
+// queued, joins the workers, logs the high-water marks and frees the stacks; asserts
+// that MemoryTag::jobs holds no bytes afterwards (F6.13).
 void shutdown() noexcept;
 
 [[nodiscard]] bool is_initialized() noexcept;
@@ -247,6 +249,28 @@ public:
 private:
     Mutex& m_mutex;
 };
+
+// --- High-water marks (F6.12) -------------------------------------------------------------
+
+// The most job slots or fibers in use at once since initialize(), beside the capacity
+// from JobsDesc. Running out is fatal, so set JobsDesc from these, with room to spare.
+struct HighWaterMark {
+    u32 peak = 0;
+    u32 capacity = 0;
+};
+
+struct HighWaterMarks {
+    HighWaterMark worker_queue;  // the fullest deque of any one worker
+    HighWaterMark injection_queue;
+    HighWaterMark main_queue;  // run_on_main
+    HighWaterMark small_fibers;
+    HighWaterMark large_fibers;
+};
+
+// On any engine thread, between initialize() and shutdown(). While jobs run, a peak may
+// be slightly behind. Debug, Development and Profile record; Shipping does not, and
+// there every peak is 0.
+[[nodiscard]] HighWaterMarks high_water_marks() noexcept;
 
 // --- Implementation of the templates -------------------------------------------------------
 

@@ -1,4 +1,4 @@
-// F6.1: how ge/jobs/Jobs.h is meant to be used. Draft for the API review: compiled in
+// F6.1: how ge/jobs/Jobs.h is meant to be used. The API is reviewed: compiled in
 // every build (ge_api_draft), not linked until F6 implements it; then it moves to
 // tests/unit/jobs/ and runs.
 
@@ -150,6 +150,10 @@ int run_game()
     read_file_async(io);
     ge::jobs::wait(io);
 
+    // How close the run came to the fixed sizes in JobsDesc (0 in Shipping).
+    const ge::jobs::HighWaterMarks marks = ge::jobs::high_water_marks();
+    GE_LOG(game, info, "small fibers: {} of {}", marks.small_fibers.peak, marks.small_fibers.capacity);
+
     ge::jobs::shutdown();  // every counter is at 0
     ge::os::shutdown();
     return 0;
@@ -157,7 +161,7 @@ int run_game()
 
 }  // namespace
 
-TEST_CASE("F6.1 draft: the job API compiles as the example uses it")
+TEST_CASE("jobs: the API as a game uses it")
 {
     CHECK(run_game() == 0);
 }
