@@ -1,8 +1,10 @@
 #pragma once
 
-// The job system (F6). The API is reviewed (F6.1) and declared here, NOT IMPLEMENTED YET
-// (F6.2 on). The review's questions and answers are in jobs/KT.md. The example,
-// tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked.
+// The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
+// answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
+// worker_count() (F6.2). Everything else is declared only, and using it fails to link.
+// The example, tests/build/api_draft/jobs_example.cpp, is compiled in every build but
+// not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
 // on a fiber. A Counter tracks a group of jobs; wait() parks the calling job's fiber
@@ -34,9 +36,6 @@
 //     are combined first, so in deterministic code it is a fixed constant, never derived
 //     from timing or from the number of workers.
 //   - Jobs that touch SDL or windows run on the main thread (run_on_main).
-//
-// Exports: jobs has no sources yet, so no generated ge/jobs/api.h. The implementation
-// adds GE_JOBS_API (D13) to every function declared here.
 
 #include <atomic>
 #include <type_traits>
@@ -47,15 +46,20 @@
 #include "ge/base/Result.h"
 #include "ge/base/Span.h"
 #include "ge/base/Types.h"
+#include "ge/jobs/api.h"
 
 namespace ge::jobs {
 
 // --- Setup --------------------------------------------------------------------------------
 
+// The most workers JobsDesc may ask for, as many as os::CpuSet has CPUs.
+inline constexpr u32 kMaxWorkers = 1024;
+
 struct JobsDesc {
     // Worker threads besides the main thread, which takes part (F6.2). 0: one per usable
-    // logical CPU minus one, from os::cpu_topology().parallelism() (a container's CPU
-    // quota included). A cvar overrides it once F3.11 exists.
+    // logical CPU minus one, and at least 1; not counting low-power cores
+    // (os::CoreKind), and no more than a container's CPU quota allows. At most
+    // kMaxWorkers. A cvar overrides it once F3.11 exists.
     u32 workers = 0;
 
     // Fiber pool (F6.3). Stack sizes are what a normal build needs; sanitizer builds
@@ -69,28 +73,31 @@ struct JobsDesc {
     // queue hold this many. Queued jobs beyond it are a fatal error.
     u32 queue_capacity = 4096;
 
-    // Hybrid CPUs (F5.13): high-priority jobs prefer performance cores, efficiency
-    // cores take normal and low priority first (F6.2).
+    // Hybrid CPUs (F5.13): each worker stays on performance or on efficiency cores.
+    // High-priority jobs prefer performance cores, efficiency cores take normal and low
+    // priority first (F6.2, F6.4). No effect on a CPU with one kind of core.
     bool prefer_performance_cores = true;
-    // One worker per logical CPU, pinned. Off by default: the OS balances better
-    // when other programs run.
+    // One logical CPU per worker. Off by default: when other programs run, a pinned
+    // worker waits for its CPU while others are idle. The main thread is never pinned,
+    // because threads that libraries start from it would inherit its CPU on Linux; the
+    // workers leave one performance core's CPU to it.
     bool pin_workers = false;
 };
 
 // On the main thread, after os::initialize(). Starts the workers, creates the fiber
 // pool and makes the calling code a fiber that only the main thread resumes. Fails
-// with out_of_memory or the OS's code when threads or stacks can't be created, after
-// undoing what it did.
-Result<void> initialize(const JobsDesc& desc = {}) noexcept;
+// with out_of_memory or the OS's code when threads or stacks can't be created, or
+// invalid_argument (more than kMaxWorkers), after undoing what it did.
+GE_JOBS_API Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
 // On the main thread, outside any job, after every Counter has reached 0. Waits until no
 // I/O callback is running (one may still be inside done(), F6.10), runs the jobs still
 // queued, joins the workers, logs the high-water marks and frees the stacks; asserts
 // that MemoryTag::jobs holds no bytes afterwards (F6.13).
-void shutdown() noexcept;
+GE_JOBS_API void shutdown() noexcept;
 
-[[nodiscard]] bool is_initialized() noexcept;
-[[nodiscard]] u32 worker_count() noexcept;  // without the main thread
+[[nodiscard]] GE_JOBS_API bool is_initialized() noexcept;
+[[nodiscard]] GE_JOBS_API u32 worker_count() noexcept;  // without the main thread
 
 // --- Jobs ---------------------------------------------------------------------------------
 
@@ -129,7 +136,7 @@ struct JobDecl {
 class alignas(GE_FALSE_SHARING_SIZE) Counter : NonMovable {
 public:
     constexpr Counter() noexcept = default;
-    ~Counter();
+    GE_JOBS_API ~Counter();
 
     // Work that is not a job (an I/O completion, F6.10): add() before it starts,
     // done() when it ends, on any engine thread. The done() that reaches 0 wakes the
@@ -138,8 +145,8 @@ public:
     // done() releases and wait() acquires: after wait(), the waiter sees everything
     // the counted work wrote before its done(). A job's own done() comes after the job
     // returned.
-    void add(u32 count = 1) noexcept;
-    void done(u32 count = 1) noexcept;
+    GE_JOBS_API void add(u32 count = 1) noexcept;
+    GE_JOBS_API void done(u32 count = 1) noexcept;
 
     // A snapshot; it may change right after.
     [[nodiscard]] u32 value() const noexcept { return m_value.load(std::memory_order_acquire); }
@@ -152,8 +159,8 @@ private:
 
 // Queues jobs; returns at once. counter (optional) goes up by jobs.size() before any
 // job can start. Any engine thread or job may call it, after initialize().
-void run(Span<const JobDecl> jobs, Counter* counter = nullptr) noexcept;
-void run(const JobDecl& job, Counter* counter = nullptr) noexcept;
+GE_JOBS_API void run(Span<const JobDecl> jobs, Counter* counter = nullptr) noexcept;
+GE_JOBS_API void run(const JobDecl& job, Counter* counter = nullptr) noexcept;
 
 // A lambda as a job. Its capture is copied into the job's queue slot: at most
 // kInlineCaptureBytes, trivially copyable (no Array or other owner by value; capture
@@ -175,10 +182,10 @@ void run(const Fn& fn, Counter* counter = nullptr, const JobOptions& options = {
 // on the futex. To wait for part of a group, give that part its own Counter: with only
 // 0 to wait for, exactly one done() is the last, and no other touches the counter
 // after its own decrement, so the waiter may destroy it (jobs/KT.md, 2026-12-31).
-void wait(Counter& counter) noexcept;
+GE_JOBS_API void wait(Counter& counter) noexcept;
 
 // Runs jobs and waits for them; the calling thread runs some of them itself.
-void run_and_wait(Span<const JobDecl> jobs) noexcept;
+GE_JOBS_API void run_and_wait(Span<const JobDecl> jobs) noexcept;
 
 // --- Data-parallel loops ------------------------------------------------------------------
 
@@ -213,7 +220,7 @@ void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority = P
 
 // Queues a job that runs on the main thread, never migrating: SDL, windows, the
 // render device. It runs when the main thread waits, or at the next run_main_jobs().
-void run_on_main(const JobDecl& job, Counter* counter = nullptr) noexcept;
+GE_JOBS_API void run_on_main(const JobDecl& job, Counter* counter = nullptr) noexcept;
 
 template <class Fn>
     requires std::is_invocable_v<const Fn&>
@@ -221,7 +228,7 @@ void run_on_main(const Fn& fn, Counter* counter = nullptr) noexcept;
 
 // On the main thread: runs the main-thread jobs queued so far. The frame loop calls
 // it once per frame, so they run even in a frame that never waits.
-void run_main_jobs() noexcept;
+GE_JOBS_API void run_main_jobs() noexcept;
 
 // --- Fiber-safe lock (F6.8) ---------------------------------------------------------------
 
@@ -232,9 +239,9 @@ class Mutex : NonMovable {
 public:
     constexpr Mutex() noexcept = default;
 
-    void lock() noexcept;
-    [[nodiscard]] bool try_lock() noexcept;
-    void unlock() noexcept;
+    GE_JOBS_API void lock() noexcept;
+    [[nodiscard]] GE_JOBS_API bool try_lock() noexcept;
+    GE_JOBS_API void unlock() noexcept;
 
 private:
     std::atomic<u32> m_state{0};  // unlocked, locked, locked with waiters
@@ -270,7 +277,7 @@ struct HighWaterMarks {
 // On any engine thread, between initialize() and shutdown(). While jobs run, a peak may
 // be slightly behind. Debug, Development and Profile record; Shipping does not, and
 // there every peak is 0.
-[[nodiscard]] HighWaterMarks high_water_marks() noexcept;
+[[nodiscard]] GE_JOBS_API HighWaterMarks high_water_marks() noexcept;
 
 // --- Implementation of the templates -------------------------------------------------------
 
@@ -280,11 +287,12 @@ using InlineInvoke = void (*)(const void* capture);
 
 // Copies size bytes of capture into a queue slot (on the main thread's queue if
 // on_main), with invoke to call it.
-void run_inline(InlineInvoke invoke, const void* capture, usize size, const JobOptions& options, Counter* counter,
-                bool on_main) noexcept;
+GE_JOBS_API void run_inline(InlineInvoke invoke, const void* capture, usize size, const JobOptions& options,
+                            Counter* counter, bool on_main) noexcept;
 
 using RangeInvoke = void (*)(const void* fn, JobRange range);
-void parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const void* fn, Priority priority) noexcept;
+GE_JOBS_API void parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const void* fn,
+                              Priority priority) noexcept;
 
 template <class Fn>
 void invoke_inline(const void* capture)
