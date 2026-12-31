@@ -8,6 +8,7 @@
 #include "ge/base/Profile.h"
 #include "log/LogInternal.h"
 #include "memory/FrameArena.h"
+#include "memory/MemoryCounters.h"
 
 // D10: the engine's floating-point mode (MXCSR and the x87 control word) for the
 // calling thread, the same as the main thread's. It lives with the CPU check
@@ -42,6 +43,7 @@ void on_thread_start(const char* name) noexcept
     // every slot taken the thread counts into the shared bucket.
     static_cast<void>(attach_memory_counters(t_thread_context));
     t_frame_arena = detail::FrameArena{};
+    t_frame_arena.thread_slot = detail::memory_counters_index(t_thread_context);  // F2.6
     t_thread_context.frame_arena = &t_frame_arena;  // F2.4: FrameAlloc on this thread
     set_current_fiber_context(&t_thread_context);
 

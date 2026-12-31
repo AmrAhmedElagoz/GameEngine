@@ -35,6 +35,10 @@ if(GE_ALLOCATOR STREQUAL "mimalloc" AND NOT GE_SHARED_LIBS)
     target_compile_definitions(ge_bench_base_heap PRIVATE GE_BENCH_RAW_MIMALLOC=1)
 endif()
 
+# F2.6: Pool and SharedPool against the heap. Per PR, instructions are counted for the
+# single-threaded cases only.
+ge_add_benchmark(base pool SOURCES base/pool_benchmark.cpp)
+
 # F1.4: logging, caller side; a writer thread runs. Per PR, instructions are
 # counted for the disabled case only, with no other thread started.
 ge_add_benchmark(base log SOURCES base/log_benchmark.cpp)

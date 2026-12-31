@@ -50,6 +50,8 @@
 // | FrameAlloc                  | none            | the running thread's frame arena (F2.4);       |
 // |                             |                 | free is a no-op; blocks live kFramesInFlight   |
 // |                             |                 | frames                                         |
+// | PoolAlloc<Pool>             | Pool*           | one block of a pool (F2.6, PoolAlloc.h); more  |
+// |                             |                 | than a block is fatal                          |
 // | AllocatorRef                | IAllocator*     | runtime choice: one virtual call per operation |
 
 #include <cstddef>

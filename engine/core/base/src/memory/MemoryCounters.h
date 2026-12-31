@@ -26,6 +26,10 @@ struct alignas(GE_FALSE_SHARING_SIZE) MemoryCounters {
 };
 static_assert(sizeof(MemoryCounters) % GE_FALSE_SHARING_SIZE == 0);
 
+// The index of context's slot, 0 without one. on_thread_start() uses it as the thread's
+// number: the lowest free slot is taken first, so threads get small, different ones.
+[[nodiscard]] u32 memory_counters_index(const FiberContext& context) noexcept;
+
 // Counts without a slot: atomic adds into the shared bucket.
 GE_NOINLINE void count_memory_shared(MemoryTag tag, i64 bytes, i64 blocks) noexcept;
 

@@ -18,6 +18,8 @@ struct FrameArenaHot {
     char* limit = nullptr;   // the end of the chunk
     char* last = nullptr;    // the start of the last block, the only one that can grow (D7)
     u64 frame = 0;           // the frame the active buffer belongs to
+    u32 thread_slot = 0;     // the thread's number, for SharedPool (F2.6): small, and no two
+                             // running engine threads share one (0 also when none was left)
 };
 
 // The current frame (advance_frame()). Atomic, but a plain u64: read it only with

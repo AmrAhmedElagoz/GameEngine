@@ -76,6 +76,11 @@ const char* memory_tag_name(MemoryTag tag) noexcept
     return index < kMemoryTagCount ? kNames[index] : "invalid";
 }
 
+u32 detail::memory_counters_index(const FiberContext& context) noexcept
+{
+    return context.memory_counters != nullptr ? static_cast<u32>(context.memory_counters - detail::g_slots) : 0;
+}
+
 bool attach_memory_counters(FiberContext& context) noexcept
 {
     GE_ASSERT(context.memory_counters == nullptr, "attach_memory_counters: the context has a slot already");
