@@ -115,8 +115,11 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
         set(sde_unit_tests base os third_party)
     endif()
 
+    # The script tries again when SDE itself fails in one known way.
+    set(sde_script "${CMAKE_CURRENT_SOURCE_DIR}/run_sde.cmake")
     add_test(NAME ${sde_too_old_test}
-        COMMAND ${GE_SDE_EXECUTABLE} ${sde_too_old_cpu} -- $<TARGET_FILE:ge_test_base>)
+        COMMAND ${CMAKE_COMMAND} "-DSDE=${GE_SDE_EXECUTABLE}" "-DCPU=${sde_too_old_cpu}"
+            "-DPROGRAM=$<TARGET_FILE:ge_test_base>" -P "${sde_script}")
     # TIMEOUT: a run takes about a second, so a hang fails in two minutes instead
     # of blocking the job (ctest kills the whole process tree).
     set_tests_properties(${sde_too_old_test} PROPERTIES
@@ -136,7 +139,8 @@ if(GE_SDE_EXECUTABLE AND TARGET ge_test_base AND NOT CMAKE_CROSSCOMPILING)
             set(sde_test build.${name}_sde_${sde_oldest_name})
         endif()
         add_test(NAME ${sde_test}
-            COMMAND ${GE_SDE_EXECUTABLE} ${sde_oldest_cpu} -- $<TARGET_FILE:ge_test_${name}>)
+            COMMAND ${CMAKE_COMMAND} "-DSDE=${GE_SDE_EXECUTABLE}" "-DCPU=${sde_oldest_cpu}"
+                "-DPROGRAM=$<TARGET_FILE:ge_test_${name}>" -P "${sde_script}")
         # PASS needs doctest's own success line: a crash or a sanitizer abort under
         # emulation must not count as a pass.
         set_tests_properties(${sde_test} PROPERTIES
