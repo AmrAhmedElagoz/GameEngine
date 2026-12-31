@@ -127,7 +127,12 @@ public:
     ~Counter();
 
     // Work that is not a job (an I/O completion, F6.10): add() before it starts,
-    // done() when it ends. The done() that reaches 0 resumes the waiters.
+    // done() when it ends, on any engine thread. The done() that reaches 0 wakes the
+    // waiters; it never runs a job itself.
+    //
+    // done() releases and wait() acquires: after wait(), the waiter sees everything
+    // the counted work wrote before its done(). A job's own done() comes after the job
+    // returned.
     void add(u32 count = 1) noexcept;
     void done(u32 count = 1) noexcept;
 
@@ -147,8 +152,12 @@ void run(const JobDecl& job, Counter* counter = nullptr) noexcept;
 
 // A lambda as a job. Its capture is copied into the job's queue slot: at most
 // kInlineCaptureBytes, trivially copyable (no Array or other owner by value; capture
-// by reference or pointer and keep the data alive until the counter drops). No
+// by reference or pointer and keep the data alive until the counter is at 0). No
 // destructor runs.
+//
+// 48 bytes fill the 64-byte slot: the capture (first, so that 16-byte alignment holds),
+// the function and the counter pointer, whose low bits hold the JobOptions (a Counter's
+// alignment leaves them 0).
 inline constexpr usize kInlineCaptureBytes = 48;
 
 template <class Fn>
