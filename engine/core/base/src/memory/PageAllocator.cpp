@@ -6,6 +6,8 @@
 
 #include "ge/base/Assert.h"
 #include "ge/base/Bits.h"
+#include "ge/base/FiberContext.h"
+#include "memory/FrameArena.h"
 
 namespace ge {
 namespace {
@@ -55,6 +57,11 @@ void install_page_allocator(const PageAllocatorHooks& hooks) noexcept
 void uninstall_page_allocator() noexcept
 {
     GE_ASSERT(g_page_hooks_installed.load(std::memory_order_relaxed), "uninstall_page_allocator: none is installed");
+    // The main thread's frame memory: its on_thread_exit() comes later, without a hook.
+    FiberContext* const context = current_fiber_context();
+    if (context != nullptr && context->frame_arena != nullptr) {
+        detail::release_frame_arena(static_cast<detail::FrameArena&>(*context->frame_arena));
+    }
     GE_ASSERT(g_page_reservations.load(std::memory_order_relaxed) == 0,
               "uninstall_page_allocator: {} reservations ({} bytes) are still alive; release them first",
               g_page_reservations.load(std::memory_order_relaxed),

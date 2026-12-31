@@ -1,7 +1,7 @@
 #pragma once
 
 // What FrameAlloc's inline path reads (F2.4). See ge/base/Allocator.h. The rest of a
-// thread's frame arena (its chunks and buffers) is private to base
+// thread's frame arena (its buffers) is private to base
 // (src/memory/FrameArena.h). No <atomic> here: Allocator.h includes this header and
 // must stay within its front-end budget (plan 2.2), so g_frame_index is a plain u64
 // accessed only through relaxed_load (and std::atomic_ref in FrameArena.cpp).
@@ -12,10 +12,10 @@
 
 namespace ge::detail {
 
-// The bump state of the chunk a frame arena allocates from now.
+// The bump state of the buffer a frame arena allocates from now.
 struct FrameArenaHot {
     char* cursor = nullptr;  // the next free byte
-    char* limit = nullptr;   // the end of the chunk
+    char* limit = nullptr;   // the end of the buffer's committed memory
     char* last = nullptr;    // the start of the last block, the only one that can grow (D7)
     u64 frame = 0;           // the frame the active buffer belongs to
     u32 thread_slot = 0;     // the thread's number, for SharedPool (F2.6): small, and no two

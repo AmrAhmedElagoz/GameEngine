@@ -31,9 +31,10 @@
 //     uninstall after every other engine thread has been joined and every reservation
 //     released (asserted). Then it may be installed again (tests do).
 //   - A page_* call while no hook is installed asserts; with asserts compiled out
-//     (Shipping), page_reserve and page_allocate_large return unsupported.
+//     (Shipping), page_reserve and page_allocate_large return unsupported. So frame
+//     memory and StackArena work only between os::initialize() and os::shutdown().
 //   - Not for hot paths: each call is a system call. Arenas reserve once and commit in
-//     chunks.
+//     growing steps.
 
 #include "ge/base/Result.h"
 #include "ge/base/Types.h"
@@ -67,7 +68,8 @@ struct PageAllocatorHooks {
 
 // Every function pointer must be set (asserted).
 GE_BASE_API void install_page_allocator(const PageAllocatorHooks& hooks) noexcept;
-// Asserts that no reservation is left: arenas release theirs first.
+// Releases the calling thread's frame memory (F2.4), then asserts that no reservation is
+// left: every StackArena must be gone.
 GE_BASE_API void uninstall_page_allocator() noexcept;
 [[nodiscard]] GE_BASE_API bool page_allocator_installed() noexcept;
 

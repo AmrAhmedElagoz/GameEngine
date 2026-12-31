@@ -6,21 +6,27 @@
 
 #include "ge/base/Allocator.h"
 #include "ge/base/detail/FrameArena.h"
+#include "ge/base/detail/PageRegion.h"
 
 namespace ge::detail {
 
-struct FrameChunk;  // a heap block of frame memory, in one buffer's list (FrameArena.cpp)
+// The memory of one of the frames in flight.
+struct FrameBuffer {
+    PageRegion region;
+    usize peak = 0;  // the most bytes a frame used since the last look (FrameArena.cpp)
+    u32 frames = 0;  // frames since then
+};
 
 // Constant-initialized and trivially destructible, so it can be a constinit
 // thread_local (ThreadHooks.cpp) with no thread-local wrapper call.
 struct FrameArena : FrameArenaHot {
-    FrameChunk* current = nullptr;              // the chunk the hot state bumps in
-    FrameChunk* buffers[kFramesInFlight] = {};  // each buffer's chunks, kept from frame to frame
-    bool started = false;                       // a buffer is active: FrameArenaHot::frame is valid
+    FrameBuffer buffers[kFramesInFlight] = {};
+    bool started = false;  // a buffer is active: FrameArenaHot::frame is valid
 };
 
-// Frees every chunk and empties the arena. The thread's exit hook calls it: nothing may
-// use the arena's blocks afterwards.
+// Releases the arena's memory and empties it; it may be used again. The thread's exit
+// hook calls it, and uninstall_page_allocator() for the main thread: nothing may use the
+// arena's blocks afterwards.
 void release_frame_arena(FrameArena& arena) noexcept;
 
 }  // namespace ge::detail

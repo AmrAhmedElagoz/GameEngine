@@ -11,10 +11,10 @@
 //             Development store a tag-and-size header, Profile and Shipping count
 //             by mimalloc's usable size (F2.3)
 //   frame     FrameAlloc allocate(64) on an engine thread, a new frame every 512
-//             blocks (32 KB, inside one chunk): the inline path, plus the slow path
+//             blocks (32 KB): the inline path, plus the slow path
 //             once per frame. Plan 2.1's budget: 2 ns
 //   stack     StackArena allocate(64) inside a StackScope, 512 blocks per scope (32 KB,
-//             inside one chunk): the inline path, plus a push and a pop per 512.
+//             no more memory needed): the inline path, plus a push and a pop per 512.
 //             Plan 2.1's budget (linear allocation, inline path): 2 ns
 //
 // F2.3's budget (general allocate + free of 64 B, at most 10 % slower than raw
@@ -30,6 +30,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench_pages.h"
 #include "ge/base/Allocator.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/Profile.h"
@@ -166,6 +167,7 @@ int main(int argc, char** argv)
     ge::set_profiler_memory_events(argc > 1000);
 
     double raw = 0;
+    ge::bench::install_os_pages();  // F2.7: for frame and stack; stays installed, the arena is static
     ge::on_thread_start("main");
 #if GE_BENCH_RAW_MIMALLOC
     raw = measure("raw", raw_loop, 0);

@@ -15,6 +15,7 @@
 #include "ge/base/SparseSet.h"
 #include "ge/base/StackAlloc.h"
 #include "ge/test/DeathTest.h"
+#include "test_pages.h"
 
 using ge::SparseSet;
 using ge::u32;
@@ -231,6 +232,7 @@ TEST_CASE("SparseSet: through AllocatorRef and StackAlloc")
     }
     CHECK(counting.live_bytes == 0);
 
+    const ge::test::TestPages pages;  // the arena's memory
     ge::StackArena arena(ge::MemoryTag::containers);
     {
         const ge::StackScope scope(arena);

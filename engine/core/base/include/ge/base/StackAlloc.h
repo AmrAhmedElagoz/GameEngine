@@ -10,11 +10,19 @@
 //       ...                                          // allocations, growth
 //   }                                                // pop: all of it gone
 //
-// StackArena owns the memory: 64 KB heap chunks (by default) counted against its tag
-// (F2.2), taken on first use and kept when popped, so a steady workload reaches the
-// heap only at the start. A request bigger than a chunk gets a chunk of its own,
-// freed when a pop goes below it. F2.7 may move the chunks onto a page arena; the API
-// stays.
+// StackArena owns its memory (F2.7): one range of address space, 1 GB by default,
+// reserved on first use and committed as blocks need it, counted against the arena's tag
+// (F2.2). The memory stays when a scope is popped, so a steady workload makes system
+// calls only at the start; reset() keeps at most kKeepBytes of it. The range comes from
+// the page allocator that os::initialize() installs: an arena can be built earlier, but
+// not used, and must be gone before os::shutdown(). Needing more than the range is fatal.
+//
+// Large pages are an opt-in per arena (D20), for one that is large and read in a random
+// order: fewer TLB misses. The arena then takes its whole range as memory on first use,
+// so give it the size it needs, not the default. Where the process has no large pages
+// (os::large_page_kind()) it gets ordinary ones; large_pages() tells.
+//
+//   ge::StackArena level(ge::MemoryTag::core, 256 * 1024 * 1024, ge::ArenaPages::large);
 //
 // Rules.
 // - Scopes end in reverse order: pop(marker) takes the innermost open marker of
@@ -30,7 +38,7 @@
 //   memory is poisoned, so a use after the pop is reported.
 // - Running out of memory is fatal (D20), as everywhere in the engine.
 //
-// The inline path of allocate and of a pop that stays in the same chunk is a few
+// The inline path of allocate and of a pop is a few
 // instructions (plan 2.1: linear allocation, inline path, at most 2 ns). ASan builds
 // take the out-of-line path every time, to poison and unpoison.
 
@@ -40,18 +48,19 @@
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
+#include "ge/base/detail/PageRegion.h"
 
 namespace ge {
 
 class StackArena;
 
-namespace detail {
-struct StackChunk;  // a heap block of stack memory (src/memory/StackArena.cpp)
-}  // namespace detail
+enum class ArenaPages : u8 {
+    normal,
+    large,  // if the process can use them
+};
 
 // A position in a StackArena, from push(). Only pop() reads it.
 struct StackMarker {
-    detail::StackChunk* chunk;
     char* cursor;
     char* last;
     u32 depth;
@@ -62,15 +71,17 @@ struct StackMarker {
 
 class StackArena : NonMovable {
 public:
-    static constexpr usize kDefaultChunkBytes = 64 * usize{1024};
+    static constexpr usize kDefaultReserveBytes = usize{1} << 30;
+    static constexpr usize kKeepBytes = usize{1} << 20;
 
-    // Takes no memory until the first allocation. chunk_bytes includes a 16-byte
-    // header and is rounded up to 16.
-    constexpr explicit StackArena(MemoryTag tag, usize chunk_bytes = kDefaultChunkBytes) noexcept
-        : m_chunk_bytes(chunk_bytes < 256 ? 256 : (chunk_bytes + 15) & ~usize{15}), m_tag(tag)
+    // Takes nothing until the first allocation. reserve_bytes is address space, and the
+    // most the arena can hold; it is rounded up to 64 KB or more.
+    constexpr explicit StackArena(MemoryTag tag, usize reserve_bytes = kDefaultReserveBytes,
+                                  ArenaPages pages = ArenaPages::normal) noexcept
+        : m_reserve_bytes(reserve_bytes), m_tag(tag), m_pages(pages)
     {
     }
-    // Frees every chunk. No scope may be open.
+    // Releases the memory. No scope may be open.
     GE_BASE_API ~StackArena();
 
     [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
@@ -104,8 +115,11 @@ public:
         return try_grow_slow(ptr, old_size, new_size);
 #else
         char* block = static_cast<char*>(ptr);
-        if (ptr != m_last || block + old_size != m_cursor || new_size > static_cast<usize>(m_limit - block)) {
+        if (ptr != m_last || block + old_size != m_cursor) {
             return false;
+        }
+        if (new_size > static_cast<usize>(m_limit - block)) [[unlikely]] {
+            return try_grow_slow(ptr, old_size, new_size);  // needs more memory committed
         }
         m_cursor = block + new_size;
         return true;
@@ -116,7 +130,6 @@ public:
     [[nodiscard]] GE_FORCEINLINE StackMarker push() noexcept
     {
         StackMarker marker{};
-        marker.chunk = m_chunk;
         marker.cursor = m_cursor;
         marker.last = m_last;
         marker.depth = ++m_depth;
@@ -131,7 +144,8 @@ public:
     GE_FORCEINLINE void pop(const StackMarker& marker) noexcept
     {
 #if !GE_ASAN
-        bool inline_pop = marker.chunk == m_chunk && marker.depth == m_depth;
+        // No cursor: the marker is from before the arena had memory.
+        bool inline_pop = marker.cursor != nullptr && marker.depth == m_depth;
 #    if GE_ENABLE_ASSERTS
         inline_pop = inline_pop && marker.arena == this;
 #    endif
@@ -145,29 +159,32 @@ public:
         pop_slow(marker);
     }
 
-    // Frees everything; no scope may be open.
+    // Frees everything and gives memory beyond kKeepBytes back to the OS (not large
+    // pages). No scope may be open.
     GE_BASE_API void reset() noexcept;
 
     [[nodiscard]] MemoryTag tag() const noexcept { return m_tag; }
     // Open scopes.
     [[nodiscard]] u32 depth() const noexcept { return m_depth; }
+    // Whether the memory is in large pages; false before the first allocation.
+    [[nodiscard]] bool large_pages() const noexcept { return m_region.large_pages; }
 
 private:
     [[nodiscard]] GE_BASE_API void* allocate_slow(usize size, usize align) noexcept;
     GE_BASE_API void deallocate_slow(void* ptr, usize size) noexcept;
     [[nodiscard]] GE_BASE_API bool try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept;
     GE_BASE_API void pop_slow(const StackMarker& marker) noexcept;
-    void rewind(detail::StackChunk* chunk, char* cursor) noexcept;
+    void rewind(char* cursor) noexcept;
 
-    // The hot state first: the chunk being bumped in.
-    char* m_cursor = nullptr;               // the next free byte
-    char* m_limit = nullptr;                // the end of the current chunk
-    char* m_last = nullptr;                 // the newest block, the only one that can grow or be freed
-    detail::StackChunk* m_chunk = nullptr;  // the current chunk; null before the first allocation
-    detail::StackChunk* m_first = nullptr;  // every chunk, oldest first; those after m_chunk are empty
+    // The hot state first.
+    char* m_cursor = nullptr;  // the next free byte; null before the first allocation
+    char* m_limit = nullptr;   // the end of the committed memory
+    char* m_last = nullptr;    // the newest block, the only one that can grow or be freed
     u32 m_depth = 0;
-    usize m_chunk_bytes;
+    detail::PageRegion m_region;
+    usize m_reserve_bytes;
     MemoryTag m_tag;
+    ArenaPages m_pages;
 };
 
 // Pushes on construction, pops on destruction.

@@ -102,7 +102,7 @@ GE_BASE_API void heap_deallocate(void* ptr, usize size, MemoryTag tag) noexcept;
 [[noreturn]] GE_COLD GE_NOINLINE GE_BASE_API void allocation_failed(const char* allocator, usize size,
                                                                     usize align) noexcept;
 
-// FrameAlloc's slow paths (F2.4): a new frame, a new chunk, a thread without an
+// FrameAlloc's slow paths (F2.4): a new frame, more memory, a thread without an
 // arena (fatal), and every call in ASan builds (src/memory/FrameArena.cpp).
 [[nodiscard]] GE_BASE_API void* frame_allocate_slow(usize size, usize align) noexcept;
 [[nodiscard]] GE_BASE_API bool frame_try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept;
@@ -273,9 +273,12 @@ private:
 // address rule): after a job moved to another thread, its block is not that thread's
 // last, and the container allocates and copies.
 //
-// Memory comes in 64 KB heap chunks (tag core) that the arena keeps from frame to frame,
-// so a steady frame never reaches the heap; bigger requests get a chunk of their own,
-// freed when its buffer is emptied. F2.7 moves the chunks onto a page arena.
+// Memory (F2.7). Each buffer is one range of 1 GB of address space, committed as frames
+// need it (tag core) through the page allocator that os::initialize() installs; a frame
+// allocation without one stops the program, and so does a frame that needs more than the
+// range on one thread. A buffer keeps its memory, so a steady frame makes no system call,
+// and about every 256 frames gives back what those did not need. Because the range is
+// contiguous, the last block always has room to grow.
 
 inline constexpr u32 kFramesInFlight = 2;
 
@@ -316,15 +319,14 @@ namespace detail {
 #if GE_ASAN
     return frame_try_grow_slow(ptr, old_size, new_size);
 #else
-    static_cast<void>(old_size);
     FiberContext* context = current_fiber_context();
     FrameArenaHot* arena = context != nullptr ? context->frame_arena : nullptr;
     if (arena == nullptr || ptr != arena->last || arena->frame != relaxed_load(g_frame_index)) {
         return false;
     }
     char* block = static_cast<char*>(ptr);
-    if (new_size > static_cast<usize>(arena->limit - block)) {
-        return false;
+    if (new_size > static_cast<usize>(arena->limit - block)) [[unlikely]] {
+        return frame_try_grow_slow(ptr, old_size, new_size);  // needs more memory committed
     }
     arena->cursor = block + new_size;
     return true;

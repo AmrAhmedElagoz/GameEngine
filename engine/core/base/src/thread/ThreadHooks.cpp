@@ -58,7 +58,7 @@ void on_thread_exit() noexcept
               "still on a fiber's context (switch back to the thread's own fiber and context first)");
 
     detail::log_thread_exit();                   // the writer empties and frees the ring
-    detail::release_frame_arena(t_frame_arena);  // F2.4: its chunks, counted in this thread's slot
+    detail::release_frame_arena(t_frame_arena);  // F2.4: its memory, counted in this thread's slot
     detach_memory_counters(t_thread_context);    // F2.2: the thread's counts into the totals
     set_current_fiber_context(nullptr);
 }

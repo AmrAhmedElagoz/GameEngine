@@ -13,6 +13,7 @@
 #include "container_probes.h"
 #include "ge/base/HashMap.h"
 #include "ge/base/StackAlloc.h"
+#include "test_pages.h"
 
 using ge::HashMap;
 using ge::HashSet;
@@ -307,6 +308,7 @@ TEST_CASE("HashMap and HashSet: every byte goes through the policy and comes bac
     }
     CHECK(counting.live_bytes == 0);
 
+    const ge::test::TestPages pages;  // the arena's memory
     ge::StackArena arena(ge::MemoryTag::containers);
     {
         const ge::StackScope scope(arena);

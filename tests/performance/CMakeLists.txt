@@ -35,6 +35,9 @@ if(GE_ALLOCATOR STREQUAL "mimalloc" AND NOT GE_SHARED_LIBS)
     target_compile_definitions(ge_bench_base_heap PRIVATE GE_BENCH_RAW_MIMALLOC=1)
 endif()
 
+# F2.7: frame and stack arenas with arrays that grow and blocks of 1 MB.
+ge_add_benchmark(base arena SOURCES base/arena_benchmark.cpp)
+
 # F2.6: Pool and SharedPool against the heap. Per PR, instructions are counted for the
 # single-threaded cases only.
 ge_add_benchmark(base pool SOURCES base/pool_benchmark.cpp)
