@@ -2,9 +2,9 @@
 
 // The frame task graph (F6.11): the stages of a frame and their order.
 //
-// The API is reviewed (jobs/KT.md has the questions and answers). NOT IMPLEMENTED YET: using
-// it fails to link. The example, tests/build/api_draft/task_graph_example.cpp,
-// is compiled in every build but not linked yet.
+// The API is reviewed: jobs/KT.md has the questions and answers. The example, a small game
+// loop: tests/build/api_draft/task_graph_example.cpp. It is compiled in every build, but not
+// linked until os has its frame pacer (F5.9).
 //
 // Stages are declared once, at startup, and run every frame, each as one job. A stage
 // starts when all stages it comes after have ended. Those without an order between them run
@@ -74,6 +74,9 @@ struct StageOptions {
     // soon as the stages it comes after have ended. In between, the main thread runs
     // other jobs, so one in the middle of a frame can start late by as long as such a job
     // takes. Best is to have them first in the frame.
+    //
+    // In all else they are like jobs: they may wait, they start with no memory tag and no log
+    // prefix, and their scratch memory is free when they end.
     bool on_main = false;
 
     // As in JobOptions; no effect with on_main. The priority is always Priority::high.
@@ -126,12 +129,14 @@ private:
     struct alignas(GE_FALSE_SHARING_SIZE) Stage {
         alignas(16) unsigned char capture[kInlineCaptureBytes] = {};
         StageInvoke invoke = nullptr;
+        TaskGraph* graph = nullptr;
         const char* name = nullptr;
         u64 next = 0;                 // the stages that come after this one
         std::atomic<u32> pending{0};  // stages it still waits for, this frame
         u32 after_count = 0;
-        StageOptions options;
+        JobStack stack = JobStack::small;
     };
+    static_assert(sizeof(Stage) == GE_FALSE_SHARING_SIZE);
 
     GE_JOBS_API StageId add(const char* name, std::initializer_list<StageId> after, StageInvoke invoke,
                             const detail::InlineCapture& capture, const StageOptions& options) noexcept;
@@ -142,10 +147,17 @@ private:
         (*static_cast<const Fn*>(capture))(frame);
     }
 
+    static void run_stage_job(void* data);
+    void queue_stage(Stage& stage) noexcept;
+    void end_stage(const Stage& stage, bool looks_next) noexcept;
+    void run_main_stage(const Stage& stage) noexcept;
+
     Stage m_stages[kMaxStages];
-    Counter m_running;     // the stages of this frame that are jobs
-    Counter m_main_ready;  // what the main thread waits for before its next stage
-    FrameInfo m_frame;
+    Counter m_running;      // the stages of this frame that are jobs
+    Counter m_main_ready;   // what the main thread waits for before its next stage
+    u64 m_main_stages = 0;  // a bit per stage
+    u64 m_first_jobs = 0;   // the jobs that come after no other stage
+    FrameInfo m_frame;      // index 0: no frame yet
     u32 m_count = 0;
     bool m_in_frame = false;
 };

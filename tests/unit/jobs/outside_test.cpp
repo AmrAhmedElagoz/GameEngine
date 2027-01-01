@@ -449,7 +449,8 @@ TEST_CASE("outside: threads that wait for the same counter let each other go on"
     while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(300)) {
         waiting = 0;
         counter.add();
-        ge::jobs::run([&] { ge::jobs::wait(counter); });
+        Counter job;
+        ge::jobs::run([&] { ge::jobs::wait(counter); }, &job);
         first.start();
         second.start();
         outside_test_until([&] { return waiting == 2; });
@@ -457,6 +458,8 @@ TEST_CASE("outside: threads that wait for the same counter let each other go on"
         first.finish();
         second.finish();
         outside_test_until([&] { return ge::jobs::detail::CounterAccess::state(counter) == 0; });
+        // Else the jobs pile up on a busy machine, until more wait than there are fibers.
+        outside_test_until([&] { return ge::jobs::detail::CounterAccess::state(job) == 0; });
     }
     CHECK(counter.value() == 0);
 }

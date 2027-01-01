@@ -4,12 +4,13 @@
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
 // queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
-// main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9), and
-// threads that are not the scheduler's (F6.10).
+// main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9),
+// threads that are not the scheduler's (F6.10), and the frame task graph (F6.11).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
 //   Wait.cpp       counters, wait(), switching between fibers, Mutex, parallel_for()
+//   TaskGraph.cpp  the stages of a frame
 //
 // Which fiber runs what. Every thread that runs jobs is in run_worker(), on a small
 // fiber, and small jobs run on that same stack. When one of them waits, its fiber keeps
@@ -77,6 +78,7 @@ struct alignas(GE_FALSE_SHARING_SIZE) Worker : NonMovable {
     const JobSlot* inline_job = nullptr;  // the job that wait() runs on that stack
     // run_main_jobs(): how many jobs of main_jobs run_worker() still takes, though ready is set.
     u32 main_jobs_left = 0;
+    bool in_frame = false;  // the main thread's own code is in TaskGraph::run_frame()
 
     JobDeque deques[kPriorities];  // this thread's jobs, by priority
 
