@@ -5,6 +5,7 @@
 
 #include <chrono>
 
+#include "Scheduler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/jobs/Jobs.h"
@@ -73,6 +74,14 @@ TEST_CASE("jobs: shutdown never loses a wake, also at the moment a worker goes t
     // A lost wake hangs here. The delay sweeps over the time a worker needs to start and
     // fall asleep, so that some wakes come between its last check and its sleep.
     const JobsTestOs os;
+    SUBCASE("asleep at once")
+    {
+        ge::jobs::detail::g_scheduler.spin_ns = 0;
+    }
+    SUBCASE("after a short spin")
+    {
+        ge::jobs::detail::g_scheduler.spin_ns = 1;
+    }
     for (u32 round = 0; round < 3000; ++round) {
         REQUIRE(ge::jobs::initialize(
             {.workers = 1 + round % 4, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 64}));
@@ -81,6 +90,7 @@ TEST_CASE("jobs: shutdown never loses a wake, also at the moment a worker goes t
         }
         ge::jobs::shutdown();
     }
+    ge::jobs::detail::g_scheduler.spin_ns = ge::jobs::detail::kSpinNanoseconds;
 }
 
 TEST_CASE("jobs: JobsDesc::workers is used as given, up to kMaxWorkers")

@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "JobQueue.h"
+#include "ge/base/Bits.h"
 #include "ge/os/Thread.h"
 
 using ge::u32;
@@ -296,4 +298,62 @@ TEST_CASE("thread mask: one bit per thread, and one caller clears it")
         CHECK(mask.clear(thread));
         CHECK_FALSE(mask.clear(thread));
     }
+}
+
+TEST_CASE("thread mask: claim clears the lowest bits of a word, never more than asked for")
+{
+    ThreadMask mask;
+    for (const u32 thread : {0U, 2U, 3U, 7U, 63U, 65U}) {
+        mask.set(thread);
+    }
+    const u64 main_thread = ThreadMask::bit(0);
+    CHECK(mask.claim(0, 0, main_thread) == 0);
+    CHECK(mask.claim(0, 2, main_thread) == (ThreadMask::bit(2) | ThreadMask::bit(3)));
+    CHECK(mask.test(7));
+    CHECK(mask.claim(0, 100, main_thread) == (ThreadMask::bit(7) | ThreadMask::bit(63)));
+    CHECK(mask.claim(0, 1, main_thread) == 0);
+    CHECK(mask.test(0));
+    CHECK(mask.claim(0, 1, 0) == main_thread);
+    CHECK(mask.test(65));  // the other word is as it was
+    CHECK(mask.claim(1, 5, 0) == ThreadMask::bit(65));
+}
+
+TEST_CASE("thread mask: of two threads that claim at once, each gets what it asked for, and no bit twice")
+{
+    // Eight bits, and four for each: both want the lowest ones.
+    ThreadMask mask;
+    std::atomic<u32> round{0};
+    std::atomic<u32> finished{0};
+    u64 claimed[2] = {};
+    constexpr u32 kRounds = 20'000;
+    const auto claim_each_round = [&](u32 self) {
+        for (u32 i = 1; i <= kRounds; ++i) {
+            for (u32 spins = 0; round.load() != i; ++spins) {
+                if (spins % 1024 == 1023) {
+                    std::this_thread::yield();
+                }
+            }
+            claimed[self] = mask.claim(0, 4, 0);
+            ++finished;
+        }
+    };
+    std::thread other(claim_each_round, 1);
+    std::thread one(claim_each_round, 0);
+    u32 wrong = 0;
+    for (u32 i = 1; i <= kRounds; ++i) {
+        for (u32 bit = 0; bit < 8; ++bit) {
+            mask.set(bit * 9);
+        }
+        finished = 0;
+        round = i;
+        while (finished.load() != 2) {
+            std::this_thread::yield();
+        }
+        const bool right = ge::popcount(claimed[0]) == 4 && ge::popcount(claimed[1]) == 4
+            && (claimed[0] & claimed[1]) == 0 && mask.words[0].load() == 0;
+        wrong += right ? 0 : 1;
+    }
+    one.join();
+    other.join();
+    CHECK(wrong == 0);
 }

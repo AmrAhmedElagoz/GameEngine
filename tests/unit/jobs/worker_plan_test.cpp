@@ -122,6 +122,34 @@ TEST_CASE("worker plan: a hybrid CPU: each worker on its kind of core, performan
         CHECK_FALSE(t.plan.split_by_kind);
         CHECK(t.plan.affinity_of(4).is_empty());
     }
+    SUBCASE("as long as the SMT siblings are to spare, the OS places the workers")
+    {
+        t.make({.workers = 9});  // with the main thread one per core
+        CHECK_FALSE(t.plan.split_by_kind);
+        CHECK(t.plan.affinity_of(1).is_empty());
+        CHECK_FALSE(t.plan.takes_background_first(6));
+        t.make({.workers = 10});
+        CHECK(t.plan.split_by_kind);
+        CHECK(t.plan.takes_background_first(6));
+    }
+    SUBCASE("pinned workers know their kind of core, however few they are")
+    {
+        t.make({.workers = 9, .pin_workers = true});
+        CHECK(t.plan.takes_background_first(6));
+        CHECK(same_cpus(t.plan.affinity_of(6), cpu_range(12, 1)));
+    }
+}
+
+TEST_CASE("worker plan: a hybrid CPU without SMT: each worker on its kind of core, though there is one per core")
+{
+    PlanTest t;
+    add_cores(*t.topology, CoreKind::performance, 8, 1);  // 0 to 7
+    add_cores(*t.topology, CoreKind::efficiency, 16, 1);  // 8 to 23
+    t.make();
+    CHECK(t.plan.worker_count == 23);
+    REQUIRE(t.plan.split_by_kind);
+    CHECK(same_cpus(t.plan.affinity_of(7), cpu_range(0, 8)));
+    CHECK(same_cpus(t.plan.affinity_of(8), cpu_range(8, 16)));
 }
 
 TEST_CASE("worker plan: low-power cores get no worker, unless the process has nothing else")

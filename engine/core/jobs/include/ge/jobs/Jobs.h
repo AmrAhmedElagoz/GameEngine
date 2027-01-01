@@ -2,7 +2,7 @@
 
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
-// worker_count() (F6.2, F6.3), run() (F6.4), Counter, wait(), run_and_wait() and
+// worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
 // parallel_for() (F6.5). Main-thread jobs, Mutex and high_water_marks() are declared only,
 // and using them fails to link or stops the program with a message. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
@@ -92,7 +92,8 @@ struct JobsDesc {
 
     // Hybrid CPUs (F5.13): each worker stays on performance or on efficiency cores.
     // High-priority jobs prefer performance cores, efficiency cores take normal and low
-    // priority first (F6.2, F6.4). No effect on a CPU with one kind of core.
+    // priority first (F6.2, F6.4). No effect on a CPU with one kind of core, or if workers
+    // is so low that each thread can have a core without an SMT sibling (F6.6).
     bool prefer_performance_cores = true;
     // One logical CPU per worker. Off by default: when other programs run, a pinned
     // worker waits for its CPU while others are idle. The main thread is never pinned,

@@ -1,18 +1,26 @@
-// Queuing, finding and running jobs (F6.4). See ge/jobs/Jobs.h.
+// Queuing, finding and running jobs (F6.4), and threads without jobs (F6.6). See
+// ge/jobs/Jobs.h.
 //
 // Nothing here may lose a job or a wake. The rule is the same everywhere: a thread first
 // writes its own side and then reads the other's, both seq_cst, so of two threads that
 // do this at the same time at least one sees the other.
 //
-//   run():         adds the job, then looks at has_jobs and at sleeping
-//   going to sleep: sets its bit in sleeping, then looks at has_jobs and the injection
+//   run():         adds the job, then looks at has_jobs, at spinning and at sleeping
+//   going to spin: sets its bit in spinning, then looks at has_jobs and the injection
 //                  queues
+//   going to sleep: clears its bit in spinning; if somebody else did, there is a job for
+//                  it. Then sets its bit in sleeping, and looks at the same again
 //   a thief:       clears a bit in has_jobs, then looks at the deque once more
 //   leaving:       reads stopping, then looks at the queues; shutdown() sets it after the
 //                  last job was queued
 //   the main thread, waiting: sets its bit in sleeping, then looks at Waiter::ready, which
-//                  the last done() sets before it looks at sleeping
+//                  the last done() sets before it looks at sleeping. While it spins, it
+//                  watches ready itself
+//
+// For n new jobs, run() claims n idle threads, each by clearing its bit, so no two jobs
+// count on the same one. A claimed thread looks at all queues before it is idle again.
 
+#include <chrono>
 #include <fmt/base.h>
 #include <immintrin.h>
 
@@ -22,6 +30,7 @@
 #include "ge/jobs/Jobs.h"
 #include "ge/os/Fiber.h"
 #include "ge/os/Futex.h"
+#include "ge/os/Thread.h"
 
 namespace ge::jobs {
 namespace {
@@ -149,15 +158,60 @@ GE_NOINLINE void switch_for(Scheduler& scheduler, Worker& worker, JobFiber& self
     detail::switch_to(worker, self.fiber, *to, handover);
 }
 
+// True if another thread may have a job for this one.
+bool may_find_job(const Scheduler& scheduler, const Worker& worker) noexcept
+{
+    const u8* const order = detail::kSearchOrder[worker.search_order];
+    for (u32 i = 0; i < worker.search_count; ++i) {
+        if (detail::may_have_jobs(scheduler, order[i], worker.index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// std::chrono until os has its clock (F5.9).
+u64 now_ns() noexcept
+{
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+}
+
+// Spins until there may be jobs, or the main thread's own code can go on. False if neither
+// happened in time, or shutdown() has begun.
+bool spin(Scheduler& scheduler, Worker& worker) noexcept
+{
+    scheduler.spinning.set(worker.index);
+    if (may_find_job(scheduler, worker)) {
+        scheduler.spinning.clear(worker.index);
+        return true;
+    }
+    const std::atomic<u64>& word = scheduler.spinning.words[worker.index / 64];
+    const u64 self = ThreadMask::bit(worker.index);
+    const u64 end = now_ns() + scheduler.spin_ns;
+    do {
+        for (u32 i = 0; i < 128; ++i) {  // about 5 us
+            if ((word.load(std::memory_order_acquire) & self) == 0) {
+                return true;
+            }
+            if (worker.waiter.ready.load(std::memory_order_acquire) != 0) {
+                // If somebody has claimed the main thread at this very moment, no worker was
+                // idle, and the next one that is looks at the queues.
+                scheduler.spinning.clear(worker.index);
+                return true;
+            }
+            _mm_pause();
+        }
+        // If another program needs this CPU, now is the time to lose it, and not in the
+        // middle of the next job.
+        os::this_thread::yield();
+    } while (now_ns() < end && !scheduler.stopping.load(std::memory_order_relaxed));
+    return !scheduler.spinning.clear(worker.index);
+}
+
 // Sleeps until there may be jobs. False if there are none and shutdown() has begun.
 bool sleep(Scheduler& scheduler, Worker& worker) noexcept
 {
-    const u8* const order = detail::kSearchOrder[worker.search_order];
-    // Its own deques are empty, since find_job() found nothing, and only this thread adds
-    // to them.
-    for (u32 i = 0; i < worker.search_count; ++i) {
-        scheduler.has_jobs[order[i]].clear(worker.index);
-    }
     // Read before sleeping and stopping are: every wake changes the word after it changed
     // one of them, so the futex does not sleep through it.
     const u32 seen = worker.wake_word.load(std::memory_order_acquire);
@@ -165,10 +219,7 @@ bool sleep(Scheduler& scheduler, Worker& worker) noexcept
     // Before the last look at the queues, not after it: whatever was queued before
     // shutdown() is then visible to that look, and no job is left behind.
     const bool stopping = scheduler.stopping.load(std::memory_order_seq_cst);
-    bool look_again = worker.waiter.ready.load(std::memory_order_seq_cst) != 0;
-    for (u32 i = 0; i < worker.search_count && !look_again; ++i) {
-        look_again = detail::may_have_jobs(scheduler, order[i], worker.index);
-    }
+    const bool look_again = worker.waiter.ready.load(std::memory_order_seq_cst) != 0 || may_find_job(scheduler, worker);
     if (!look_again && !stopping) {
         os::futex_wait(worker.wake_word, seen);
     }
@@ -176,7 +227,19 @@ bool sleep(Scheduler& scheduler, Worker& worker) noexcept
     return look_again || !stopping;
 }
 
-// The thread's loop, on the fiber self: runs jobs, and sleeps while there are none. On a
+// Waits until there may be jobs. False if there are none and shutdown() has begun.
+bool idle(Scheduler& scheduler, Worker& worker) noexcept
+{
+    // Its own deques are empty, since find_job() found nothing, and only this thread adds
+    // to them.
+    const u8* const order = detail::kSearchOrder[worker.search_order];
+    for (u32 i = 0; i < worker.search_count; ++i) {
+        scheduler.has_jobs[order[i]].clear(worker.index);
+    }
+    return (scheduler.spin_ns != 0 && spin(scheduler, worker)) || sleep(scheduler, worker);
+}
+
+// The thread's loop, on the fiber self: runs jobs, and waits while there are none. On a
 // worker, returns after shutdown() set stopping, once no queue has a job left; on the main
 // thread, once its own code can go on.
 void run_worker(JobFiber& self) noexcept
@@ -196,7 +259,7 @@ void run_worker(JobFiber& self) noexcept
             } else {
                 switch_for(scheduler, worker, self, job);
             }
-        } else if (!sleep(scheduler, worker)) {
+        } else if (!idle(scheduler, worker)) {
             return;
         }
     }
@@ -226,30 +289,32 @@ void detail::wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept
     }
 }
 
-// The lowest-numbered first: they have the best CPUs (WorkerPlan.h), and the same few stay
-// awake. The main thread last: busy with a job, it is late for its own code.
+// Of each kind the lowest-numbered first: they have the best CPUs (WorkerPlan.h), and the
+// same few stay awake. The main thread last: busy with a job, it is late for its own code.
 void detail::wake(Scheduler& scheduler, u32 count) noexcept
 {
+    const auto but_main = [](u32 word) { return word == 0 ? ThreadMask::bit(0) : 0; };
     for (u32 word = 0; word < scheduler.mask_words; ++word) {
-        u64 asleep = scheduler.sleeping.words[word].load(std::memory_order_seq_cst);
-        if (word == 0) {
-            asleep &= ~u64{1};
-        }
-        while (asleep != 0) {
-            const u32 index = word * 64 + static_cast<u32>(countr_zero(asleep));
-            asleep &= asleep - 1;
-            if (!scheduler.sleeping.clear(index)) {
-                continue;  // somebody else wakes this one
-            }
-            Worker& worker = scheduler.workers[index];
-            worker.wake_word.fetch_add(1, std::memory_order_release);
-            os::futex_wake(worker.wake_word, 1);
-            if (--count == 0) {
-                return;
-            }
+        count -= static_cast<u32>(popcount(scheduler.spinning.claim(word, count, but_main(word))));
+        if (count == 0) {
+            return;
         }
     }
-    wake_if_asleep(scheduler, scheduler.workers[0]);
+    for (u32 word = 0; word < scheduler.mask_words; ++word) {
+        u64 claimed = scheduler.sleeping.claim(word, count, but_main(word));
+        count -= static_cast<u32>(popcount(claimed));
+        for (; claimed != 0; claimed &= claimed - 1) {
+            Worker& worker = scheduler.workers[word * 64 + static_cast<u32>(countr_zero(claimed))];
+            worker.wake_word.fetch_add(1, std::memory_order_release);
+            os::futex_wake(worker.wake_word, 1);
+        }
+        if (count == 0) {
+            return;
+        }
+    }
+    if (!scheduler.spinning.clear(0)) {
+        wake_if_asleep(scheduler, scheduler.workers[0]);
+    }
 }
 
 void detail::push_copies(const JobSlot& job, u32 count) noexcept

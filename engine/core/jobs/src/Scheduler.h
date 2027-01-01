@@ -3,10 +3,10 @@
 // The job scheduler's state (F6). See ge/jobs/Jobs.h.
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
-// queues and the loop that runs jobs (F6.4), and waiting (F6.5).
+// queues and the loop that runs jobs (F6.4), waiting (F6.5), and idle threads (F6.6).
 //
 //   Scheduler.cpp  initialize() and shutdown()
-//   Run.cpp        run(), finding and running jobs, sleeping and waking
+//   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
 //   Wait.cpp       counters, wait(), switching between fibers, parallel_for()
 //
 // Which fiber runs what. Every thread that runs jobs is in run_worker(), on a small
@@ -39,6 +39,12 @@ inline constexpr u8 kSearchOrder[2][kPriorities] = {
     {static_cast<u8>(Priority::high), static_cast<u8>(Priority::normal), static_cast<u8>(Priority::low)},
     {static_cast<u8>(Priority::normal), static_cast<u8>(Priority::low), static_cast<u8>(Priority::high)},
 };
+
+// How long a thread without jobs looks for new ones before it sleeps. A sleeping thread
+// takes 1 to 100 us to wake, the longer it slept the more; one that spins starts a job
+// after 0.3 us. Measured (jobs/KT.md, 2027-01-01): shorter spins miss the gaps between a
+// frame's loops, and longer ones only cost power (1.6 % of the machine at 60 Hz).
+inline constexpr u64 kSpinNanoseconds = 200'000;
 
 // A thread that runs jobs: worker 0 is the main thread, the others are the scheduler's
 // own. Each worker's data is written by its own thread, except wake_word.
@@ -87,9 +93,16 @@ struct Scheduler {
     // whoever then finds the deque empty clears it. A clear bit never hides a job for
     // longer than another thread needs to put it back (steal_from() in Run.cpp).
     ThreadMask has_jobs[kPriorities];
-    // Workers that sleep, or are about to and will look at has_jobs once more. Whoever
-    // clears a worker's bit wakes it.
+    // Threads that spin: each one only watches its own bit. Whoever clears it has given the
+    // thread a job to look for, without a system call. One word for 64 threads, so a loop
+    // starts all of them with one write.
+    ThreadMask spinning;
+    // Threads that sleep, or are about to and will look at has_jobs once more. Whoever
+    // clears a thread's bit wakes it. No thread is in both masks.
     ThreadMask sleeping;
+
+    // Constant, but for the unit tests: they set it before initialize().
+    u64 spin_ns = kSpinNanoseconds;
 
     std::atomic<bool> stopping{false};
     std::atomic<bool> initialized{false};
@@ -116,7 +129,7 @@ void large_fiber_main(void* user_data, void* message);
 // anybody.
 void push_copies(const JobSlot& job, u32 count) noexcept;
 
-// Wakes up to count sleeping threads.
+// Has up to count idle threads look for jobs: those that spin first, then sleeping ones.
 void wake(Scheduler& scheduler, u32 count) noexcept;
 void wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept;
 

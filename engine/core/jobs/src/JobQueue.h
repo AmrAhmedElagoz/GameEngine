@@ -341,6 +341,25 @@ struct alignas(GE_FALSE_SHARING_SIZE) ThreadMask : NonMovable {
         return test(thread)
             && (words[thread / 64].fetch_and(~bit(thread), std::memory_order_seq_cst) & bit(thread)) != 0;
     }
+    // Clears up to count of one word's bits, the lowest first, but none of except. Returns
+    // those that this call cleared: each bit goes to one caller.
+    u64 claim(u32 word, u32 count, u64 except) noexcept
+    {
+        u64 claimed = 0;
+        u64 left = words[word].load(std::memory_order_seq_cst) & ~except;
+        while (left != 0 && count != 0) {
+            u64 others = left;
+            for (u32 i = 0; i < count && others != 0; ++i) {
+                others &= others - 1;
+            }
+            const u64 wanted = left & ~others;
+            const u64 before = words[word].fetch_and(~wanted, std::memory_order_seq_cst);
+            claimed |= before & wanted;
+            count -= static_cast<u32>(popcount(before & wanted));
+            left = before & ~wanted & ~except;
+        }
+        return claimed;
+    }
 };
 
 }  // namespace ge::jobs::detail

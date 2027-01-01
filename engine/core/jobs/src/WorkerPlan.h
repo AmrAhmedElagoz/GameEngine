@@ -4,15 +4,18 @@
 // topology and JobsDesc, so tests/unit/jobs/worker_plan_test.cpp can check CPUs the
 // build machine does not have.
 //
-// The order of the workers matters: the scheduler wakes the lowest-numbered sleeper
-// (F6.6), so the best CPUs come first: one logical CPU of each performance core, then
+// The order of the workers matters: of the idle ones, the scheduler takes the
+// lowest-numbered (F6.6), so the best CPUs come first: one logical CPU of each performance core, then
 // of each efficiency core, then the SMT siblings. The main thread takes part in running
 // jobs, so the first CPU of that order is left to it.
 //
 // Where a worker may run (its affinity):
 //   - by default anywhere; on a hybrid CPU, on every core of its own kind. Measured
 //     against leaving it to the OS (i7-12650H): the same throughput, and a short burst
-//     of jobs has a shorter tail (jobs/KT.md, 2026-12-31).
+//     of jobs has a shorter tail (jobs/KT.md, 2026-12-31). Not if the threads fit on the
+//     cores without the SMT siblings: confined to one kind, Linux puts two of them on one
+//     performance core while another is free, and loops take up to half longer
+//     (jobs/KT.md, 2027-01-01).
 //   - pinned (JobsDesc::pin_workers): on its own logical CPU only.
 //   - never on a low-power core (os::CoreKind), which is too slow for a frame's jobs,
 //     unless the process may use nothing else.
@@ -96,6 +99,11 @@ inline void plan_workers(const os::CpuTopology& topology, const JobsDesc& desc, 
     plan.pinned = desc.pin_workers;
     plan.split_by_kind = false;
     if (desc.prefer_performance_cores) {
+        u32 cores = 0;
+        for (u32 i = 0; i < plan.cpu_count; ++i) {
+            cores += plan.cpus[i]->smt_index == 0 ? 1 : 0;
+        }
+        const bool siblings_to_spare = plan.cpu_count > cores && plan.worker_count + 1 <= cores;
         bool performance = false;
         bool efficiency = false;
         for (u32 worker = 1; worker <= plan.worker_count; ++worker) {
@@ -103,7 +111,7 @@ inline void plan_workers(const os::CpuTopology& topology, const JobsDesc& desc, 
             performance |= kind == CoreKind::performance;
             efficiency |= kind == CoreKind::efficiency;
         }
-        plan.split_by_kind = performance && efficiency;
+        plan.split_by_kind = performance && efficiency && (plan.pinned || !siblings_to_spare);
     }
 
     plan.performance_cpus = topology.cpus_of_kind(CoreKind::performance);

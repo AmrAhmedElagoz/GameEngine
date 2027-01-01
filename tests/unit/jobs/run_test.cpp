@@ -32,9 +32,16 @@ using ge::jobs::Priority;
 
 namespace {
 
+// How long threads without jobs spin before they sleep. The tests that aim at the moment a
+// thread falls asleep use no spin, or the shortest: one round of a few microseconds.
+constexpr u64 kRunTestNoSpin = 0;
+constexpr u64 kRunTestShortSpin = 1;
+constexpr u64 kRunTestEndlessSpin = 3'600'000'000'000;
+
 struct RunTestJobs {
-    explicit RunTestJobs(const JobsDesc& desc = {})
+    explicit RunTestJobs(const JobsDesc& desc = {}, u64 spin_ns = ge::jobs::detail::kSpinNanoseconds)
     {
+        ge::jobs::detail::g_scheduler.spin_ns = spin_ns;
         REQUIRE(
             ge::os::initialize({.app_name = "jobs test", .start_profiler = false, .video = false, .gamepads = false}));
         REQUIRE(ge::jobs::initialize(desc));
@@ -42,6 +49,7 @@ struct RunTestJobs {
     ~RunTestJobs()
     {
         ge::jobs::shutdown();
+        ge::jobs::detail::g_scheduler.spin_ns = ge::jobs::detail::kSpinNanoseconds;
         ge::os::shutdown();
     }
 };
@@ -281,11 +289,13 @@ namespace {
 
 // As many jobs as workers, each of which waits until all of them run: this only ends if
 // every worker takes one. Where from: the main thread, a worker or another thread.
-void run_test_all_workers_come(u32 workers, int rounds, int from)
+void run_test_all_workers_come(u32 workers, int rounds, int from, u64 spin_ns)
 {
-    const RunTestJobs jobs({.workers = workers, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 128});
+    const RunTestJobs jobs({.workers = workers, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 128}, spin_ns);
     // Each round starts a little later after the last one, in steps of 10 ns: so some jobs
-    // come between a worker's last look at the queues and its sleep.
+    // come between a worker's last look at the queues and its sleep. With a short spin that
+    // is later, and the steps are longer.
+    const u64 step = spin_ns == kRunTestShortSpin ? 50 : 10;
     const RunTestTime time;
     for (int round = 0; round < rounds && !time.is_up(); ++round) {
         std::atomic<u32> arrived{0};
@@ -332,17 +342,32 @@ void run_test_all_workers_come(u32 workers, int rounds, int from)
         if (!all_came) {
             return;
         }
-        run_test_spin(static_cast<u64>(round) / 2 % 300 * 10);
+        run_test_spin(static_cast<u64>(round) / 2 % 300 * step);
     }
 }
 
 }  // namespace
 
-TEST_CASE("run: a job queued at the very moment the only worker goes to sleep")
+TEST_CASE("run: a job queued at the very moment the only worker becomes idle")
 {
     // The job reports before it ends, so the main thread can queue the next one before,
     // while and after the worker looks for the last time and falls asleep.
-    const RunTestJobs jobs({.workers = 1, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 64});
+    u64 spin_ns = 0;
+    u64 step = 4;
+    SUBCASE("asleep at once")
+    {
+        spin_ns = kRunTestNoSpin;
+    }
+    SUBCASE("after a short spin")
+    {
+        spin_ns = kRunTestShortSpin;
+        step = 40;
+    }
+    SUBCASE("it only spins, so this is the moment it starts to")
+    {
+        spin_ns = kRunTestEndlessSpin;
+    }
+    const RunTestJobs jobs({.workers = 1, .small_fibers = 0, .large_fibers = 0, .queue_capacity = 64}, spin_ns);
     std::atomic<u32> ran{0};
     Counter counter;
     const RunTestTime time;
@@ -357,7 +382,7 @@ TEST_CASE("run: a job queued at the very moment the only worker goes to sleep")
             FAIL_CHECK("the job of round ", round, " never ran");
             break;
         }
-        run_test_spin(u64{4} * (round % 300));
+        run_test_spin(step * (round % 300));
     }
     ge::jobs::run([] {}, &counter);  // wakes the worker if the loop above found it asleep
     CHECK(run_test_finished(counter));
@@ -367,19 +392,35 @@ TEST_CASE("run: no worker sleeps while a job waits for one")
 {
     SUBCASE("from the main thread")
     {
-        run_test_all_workers_come(4, 3000, 0);
+        run_test_all_workers_come(4, 3000, 0, kRunTestNoSpin);
+    }
+    SUBCASE("from the main thread, after a short spin")
+    {
+        run_test_all_workers_come(4, 6000, 0, kRunTestShortSpin);
+    }
+    SUBCASE("from the main thread, and they only spin")
+    {
+        run_test_all_workers_come(4, 6000, 0, kRunTestEndlessSpin);
+    }
+    SUBCASE("from the main thread, with some spinning and some asleep")
+    {
+        run_test_all_workers_come(4, 3000, 0, 20'000);
     }
     SUBCASE("from a job")
     {
-        run_test_all_workers_come(4, 3000, 1);
+        run_test_all_workers_come(4, 3000, 1, kRunTestShortSpin);
     }
     SUBCASE("from another thread")
     {
-        run_test_all_workers_come(3, 300, 2);
+        run_test_all_workers_come(3, 300, 2, kRunTestShortSpin);
     }
     SUBCASE("more than 64 threads")
     {
-        run_test_all_workers_come(70, 20, 0);
+        run_test_all_workers_come(70, 20, 0, kRunTestNoSpin);
+    }
+    SUBCASE("more than 64 threads, spinning")
+    {
+        run_test_all_workers_come(70, 20, 0, ge::jobs::detail::kSpinNanoseconds);
     }
 }
 
@@ -523,6 +564,16 @@ TEST_CASE("run: shutdown runs what is still queued, and what those jobs queue")
 
 TEST_CASE("run: shutdown right after run(), at the moment the worker goes to sleep")
 {
+    u64 step = 4;
+    SUBCASE("asleep at once")
+    {
+        ge::jobs::detail::g_scheduler.spin_ns = kRunTestNoSpin;
+    }
+    SUBCASE("after a short spin")
+    {
+        ge::jobs::detail::g_scheduler.spin_ns = kRunTestShortSpin;
+        step = 40;
+    }
     REQUIRE(ge::os::initialize({.app_name = "jobs test", .start_profiler = false, .video = false, .gamepads = false}));
     const RunTestTime time;
     for (u32 round = 0; round < 2000 && !time.is_up(); ++round) {
@@ -533,13 +584,14 @@ TEST_CASE("run: shutdown right after run(), at the moment the worker goes to sle
             run_test_spin(300);
         });
         const bool first_ran = run_test_until([&] { return ran == 1; });
-        run_test_spin(u64{4} * (round % 300));
+        run_test_spin(step * (round % 300));
         ge::jobs::run([&ran] { ++ran; });
         ge::jobs::shutdown();
         CHECK(first_ran);
         CHECK(ran == 2);
         CHECK(ge::jobs::detail::current_worker() == nullptr);
     }
+    ge::jobs::detail::g_scheduler.spin_ns = ge::jobs::detail::kSpinNanoseconds;
     ge::os::shutdown();
 }
 

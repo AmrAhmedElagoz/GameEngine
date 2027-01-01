@@ -36,9 +36,11 @@ using ge::jobs::detail::current_worker;
 
 namespace {
 
+// spin_ns: as in run_test.cpp.
 struct WaitTestJobs {
-    explicit WaitTestJobs(const JobsDesc& desc = {})
+    explicit WaitTestJobs(const JobsDesc& desc = {}, u64 spin_ns = ge::jobs::detail::kSpinNanoseconds)
     {
+        ge::jobs::detail::g_scheduler.spin_ns = spin_ns;
         REQUIRE(
             ge::os::initialize({.app_name = "jobs test", .start_profiler = false, .video = false, .gamepads = false}));
         REQUIRE(ge::jobs::initialize(desc));
@@ -46,6 +48,7 @@ struct WaitTestJobs {
     ~WaitTestJobs()
     {
         ge::jobs::shutdown();
+        ge::jobs::detail::g_scheduler.spin_ns = ge::jobs::detail::kSpinNanoseconds;
         ge::os::shutdown();
     }
 };
@@ -332,7 +335,7 @@ TEST_CASE("wait: a small job never runs a large one on its own stack")
             ge::jobs::wait(mine);
         },
         &all);
-    ge::jobs::wait(all);
+    wait_test_until([&] { return all.value() == 0; });  // not wait(): the main thread could take one
     CHECK(on_large == 2);
 }
 
@@ -704,14 +707,23 @@ u32 wait_test_meet(u32 round, const Finish& finish)
 
 TEST_CASE("wait: the last done() at any moment of wait(), and the counter destroyed right after")
 {
-    const WaitTestJobs jobs({.workers = 3});
+    u64 spin_ns = 0;
+    SUBCASE("threads spin first")
+    {
+        spin_ns = ge::jobs::detail::kSpinNanoseconds;
+    }
+    SUBCASE("threads sleep at once")
+    {
+        spin_ns = 0;
+    }
+    const WaitTestJobs jobs({.workers = 3}, spin_ns);
     const auto finish = [](Counter& counter, u32 pauses) {
         ge::jobs::run([&counter, pauses] {
             wait_test_spin(pauses);
             counter.done();
         });
     };
-    constexpr u32 kRounds = 60'000;
+    constexpr u32 kRounds = 30'000;
     u32 touched = 0;
     SUBCASE("the main thread waits")
     {
@@ -934,7 +946,16 @@ TEST_CASE("parallel_for: all threads take part, and loops can be nested")
 TEST_CASE("wait: at the moment the main thread goes to sleep")
 {
     // One job, that ends anywhere between the main thread's first look and its sleep.
-    const WaitTestJobs jobs({.workers = 1});
+    u64 spin_ns = 99;
+    SUBCASE("asleep at once")
+    {
+        spin_ns = 0;
+    }
+    SUBCASE("after a short spin")
+    {
+        spin_ns = 1;
+    }
+    const WaitTestJobs jobs({.workers = 1}, spin_ns);
     const WaitTestTime time;
     for (u32 round = 0; round < 60'000 && !time.is_up(); ++round) {
         std::atomic<bool> started{false};
