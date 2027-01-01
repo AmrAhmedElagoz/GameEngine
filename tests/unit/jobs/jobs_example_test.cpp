@@ -1,6 +1,4 @@
-// F6.1: how ge/jobs/Jobs.h is meant to be used. The API is reviewed: compiled in
-// every build (ge_api_draft), not linked until F6 implements it; then it moves to
-// tests/unit/jobs/ and runs.
+// F6.1: how ge/jobs/Jobs.h is meant to be used: the jobs of a small game's frames.
 
 #include <doctest/doctest.h>
 
@@ -118,7 +116,7 @@ void read_file_async(ge::jobs::Counter& done)
 
 int run_game()
 {
-    if (!ge::os::initialize({.app_name = "sandbox", .video = false, .gamepads = false})) {
+    if (!ge::os::initialize({.app_name = "sandbox", .start_profiler = false, .video = false, .gamepads = false})) {
         return 1;
     }
     if (!ge::jobs::initialize()) {  // workers: one per usable CPU, minus the main thread

@@ -83,6 +83,16 @@ struct FiberContext {
     // Null on threads that are not workers, and before jobs::initialize().
     void* job_worker = nullptr;
     LogContext log;
+
+    // For the profiler (F6.12, ge/base/Profile.h). The name of this fiber's track in the
+    // viewer, or null for a thread's own context. The pointer tells fibers apart: it differs
+    // between them, and stays valid until the profiler has stopped.
+    const char* profiler_name = nullptr;
+    // The connection to a viewer that knows that this fiber runs on its present thread.
+    u64 profiler_connection = 0;
+    // The number of the job that runs, while jobs records job events (F6.12); 0: none, or one
+    // that began before.
+    u64 profiler_job = 0;
 };
 
 }  // namespace ge

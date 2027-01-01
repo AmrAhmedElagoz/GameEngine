@@ -55,6 +55,9 @@ void spin_for_list(u32 spins) noexcept
 // now in a queue and needs a thread, whichever.
 bool resume(Waiter& waiter) noexcept
 {
+    if (detail::job_events_on()) [[unlikely]] {
+        detail::record_resume(waiter);
+    }
     if (JobFiber* const fiber = waiter.fiber; fiber != nullptr) {
         // With the priority of the job that waited.
         const JobSlot slot = JobSlot::make_resume(*fiber, fiber->job->priority());
@@ -236,6 +239,8 @@ GE_NOINLINE void run_own_jobs_of(Counter& counter, JobFiber* fiber) noexcept
         running_job = &job;
         context.memory_tag = kMemoryTagUnknown;
         context.log.prefix = nullptr;
+        current_worker()->counters.jobs.add(1);
+        const detail::JobZone zone(job);
         {
             const StackScope scratch(*context.scratch_allocator);
             job.call();
@@ -247,12 +252,39 @@ GE_NOINLINE void run_own_jobs_of(Counter& counter, JobFiber* fiber) noexcept
     context.log.prefix = waiting_prefix;
 }
 
+#if GE_ENABLE_ASSERTS
+// For the watchdog, as long as the code waits.
+class NoteScope : NonMovable {
+public:
+    NoteScope(Waiter& waiter, const Handover& handover, const JobSlot* job) noexcept : m_note(waiter.note)
+    {
+        m_note.function.store(job != nullptr ? job->function : 0, std::memory_order_relaxed);
+        m_note.site.store(handover.site, std::memory_order_relaxed);
+        m_note.is_mutex.store(handover.mutex != nullptr, std::memory_order_relaxed);
+        m_note.object.store(handover.counter != nullptr ? static_cast<const void*>(handover.counter)
+                                                        : static_cast<const void*>(handover.mutex),
+                            std::memory_order_release);
+    }
+    ~NoteScope() { m_note.object.store(nullptr, std::memory_order_relaxed); }
+
+private:
+    detail::WaitNote& m_note;
+};
+#endif
+
 // Parks the running code until the counter in handover is at 0, or its mutex was unlocked;
 // the thread runs other jobs. Not inlined, like everything here that only some waits need:
 // wait() and run_own_jobs_of() are in every level of a recursion of jobs, and the smaller
 // their frames, the deeper it goes before it costs fibers.
 GE_NOINLINE void park(Worker& worker, Handover& handover) noexcept
 {
+    if (detail::job_events_on()) [[unlikely]] {
+        detail::record_wait(handover);
+    }
+#if GE_ENABLE_ASSERTS
+    const NoteScope note(worker.running != nullptr ? worker.running->waiter : worker.waiter, handover,
+                         worker.running != nullptr ? worker.running->job : worker.inline_job);
+#endif
     if (JobFiber* const self = worker.running; self != nullptr) {
         handover.fiber = self;
         // A large fiber has the thread's loop on a small one, which waits for it.
@@ -412,7 +444,8 @@ void Counter::done(u32 count) noexcept
 
 // --- Waiting ------------------------------------------------------------------------------
 
-void wait(Counter& counter) noexcept
+// site: for the watchdog, where the code that waits called from.
+GE_FORCEINLINE static void wait_from(Counter& counter, [[maybe_unused]] u64 site) noexcept
 {
     Worker* const worker = current_worker();
 #if GE_ENABLE_ASSERTS
@@ -432,8 +465,16 @@ void wait(Counter& counter) noexcept
     run_own_jobs_of(counter, worker->running);
     if (counter.value() != 0) {
         Handover handover{.counter = &counter};
+#if GE_ENABLE_ASSERTS
+        handover.site = site;
+#endif
         park(*current_worker(), handover);
     }
+}
+
+void wait(Counter& counter) noexcept
+{
+    wait_from(counter, detail::return_address());
 }
 
 // --- Mutex --------------------------------------------------------------------------------
@@ -458,6 +499,9 @@ GE_NOINLINE void Mutex::lock_slow() noexcept
         }
         // One that has waited before, and found the lock taken again, is next.
         Handover handover{.mutex = this, .first = waited};
+#if GE_ENABLE_ASSERTS
+        handover.site = detail::return_address();
+#endif
         if (Worker* const worker = current_worker(); worker != nullptr) {
             park(*worker, handover);
         } else {
@@ -503,7 +547,7 @@ void run_and_wait(Span<const JobDecl> jobs) noexcept
 {
     Counter counter;
     run(jobs, &counter);
-    wait(counter);
+    wait_from(counter, detail::return_address());
 }
 
 void detail::parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const void* fn, Priority priority) noexcept
@@ -522,6 +566,9 @@ void detail::parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const v
         const u32 others = loop.batches - 1;
         const u32 helpers = others < g_scheduler.worker_count ? others : g_scheduler.worker_count;
         loop.helpers.add(helpers);
+        if (job_events_on()) [[unlikely]] {
+            record_queued(helpers, &loop.helpers);
+        }
         const OutsideCall outside(current_worker());
         push_copies(JobSlot::make_decl({.entry = &ParallelLoop::help, .data = &loop, .options = {.priority = priority}},
                                        &loop.helpers),
@@ -530,7 +577,7 @@ void detail::parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const v
     }
     loop.run_batches();
     // Helpers that no thread has started end at once here, on this thread.
-    wait(loop.helpers);
+    wait_from(loop.helpers, return_address());
 }
 
 }  // namespace ge::jobs

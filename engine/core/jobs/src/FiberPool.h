@@ -169,6 +169,7 @@ public:
     [[nodiscard]] GE_JOBS_API HighWaterMark high_water_mark() const noexcept;
 
     [[nodiscard]] u32 fiber_count() const noexcept { return m_fiber_count; }
+    [[nodiscard]] JobFiber& fiber(u32 index) const noexcept { return m_fibers[index]; }
 
 private:
     static constexpr u32 kInUse = 0xffff'ffff;  // Debug, Development: next_free of a fiber in use

@@ -22,6 +22,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/Bits.h"
 #include "ge/base/FiberContext.h"
+#include "ge/base/Profile.h"
 #include "ge/base/StackAlloc.h"
 #include "ge/jobs/Jobs.h"
 
@@ -86,7 +87,10 @@ StageId TaskGraph::add(const char* name, std::initializer_list<StageId> after, S
 void TaskGraph::run_stage_job(void* data)
 {
     Stage& stage = *static_cast<Stage*>(data);
-    stage.invoke(stage.capture, stage.graph->m_frame);
+    {
+        GE_PROFILE_SCOPE_DYNAMIC(stage.name);
+        stage.invoke(stage.capture, stage.graph->m_frame);
+    }
     stage.graph->end_stage(stage, true);
 }
 
@@ -107,7 +111,14 @@ void TaskGraph::end_stage(const Stage& stage, bool looks_next) noexcept
 {
     // Acquire and release: the last one hands on what all the others wrote.
     const auto is_last = [this](u64 left) {
-        return m_stages[countr_zero(left)].pending.fetch_sub(1, std::memory_order_acq_rel) == 1;
+        Stage& next = m_stages[countr_zero(left)];
+        if (next.pending.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+            return false;
+        }
+        if (detail::job_events_on()) [[unlikely]] {
+            detail::record_stage_ready(next.name);
+        }
+        return true;
     };
     // The main thread's first: it must not pick up one of the jobs when its own stage can go
     // on. Only the one it waits for can be ready, since it is missing at all the others.
@@ -141,6 +152,7 @@ void TaskGraph::run_main_stage(const Stage& stage) noexcept
     context.memory_tag = kMemoryTagUnknown;
     context.log.prefix = nullptr;
     {
+        GE_PROFILE_SCOPE_DYNAMIC(stage.name);
         const StackScope scratch(*context.scratch_allocator);
         stage.invoke(stage.capture, m_frame);
     }

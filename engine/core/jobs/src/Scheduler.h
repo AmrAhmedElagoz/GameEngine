@@ -5,12 +5,14 @@
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
 // queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
 // main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9),
-// threads that are not the scheduler's (F6.10), and the frame task graph (F6.11).
+// threads that are not the scheduler's (F6.10), the frame task graph (F6.11), and what it
+// tells about itself (F6.12).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
 //   Wait.cpp       counters, wait(), switching between fibers, Mutex, parallel_for()
 //   TaskGraph.cpp  the stages of a frame
+//   Instrument.cpp statistics, the profiler's job events, the watchdog
 //
 // Which fiber runs what. Every thread that runs jobs is in run_worker(), on a small
 // fiber, and small jobs run on that same stack. When one of them waits, its fiber keeps
@@ -20,17 +22,20 @@
 // with it, waits on its small fiber until the job returns or waits.
 
 #include <atomic>
+#include <chrono>
 #if defined(_MSC_VER) && !defined(__clang__)
 #    include <intrin.h>
 #endif
 
 #include "FiberPool.h"
+#include "Instrument.h"
 #include "JobQueue.h"
 #include "Waiter.h"
 #include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/NonCopyable.h"
+#include "ge/base/Profile.h"
 #include "ge/base/Types.h"
 #include "ge/os/Fiber.h"
 #include "ge/os/Thread.h"
@@ -49,6 +54,19 @@ inline constexpr u8 kSearchOrder[2][kPriorities] = {
 // after 0.3 us. Measured (jobs/KT.md, 2027-01-01): shorter spins miss the gaps between a
 // frame's loops, and longer ones only cost power (1.6 % of the machine at 60 Hz).
 inline constexpr u64 kSpinNanoseconds = 200'000;
+
+// Free small fibers that each thread keeps for itself. Measured (jobs/KT.md, 2026-12-31):
+// when every thread takes and frees fibers all the time, 4 cost a tenth of none; with a
+// microsecond of work in between, 8 are no faster than 4.
+inline constexpr u32 kCachedSmallFibers = 4;
+static_assert(kMaxFibers + (kMaxWorkers + 1) * (1 + kCachedSmallFibers) <= FiberPool::kMaxFibers);
+
+// std::chrono until os has its clock (F5.9).
+[[nodiscard]] inline u64 now_ns() noexcept
+{
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+}
 
 // A thread that runs jobs: worker 0 is the main thread, the others are the scheduler's
 // own. Each worker's data is written by its own thread, except wake_word.
@@ -79,6 +97,9 @@ struct alignas(GE_FALSE_SHARING_SIZE) Worker : NonMovable {
     // run_main_jobs(): how many jobs of main_jobs run_worker() still takes, though ready is set.
     u32 main_jobs_left = 0;
     bool in_frame = false;  // the main thread's own code is in TaskGraph::run_frame()
+
+    WorkerCounters counters;
+    u64 numbered_jobs = 0;  // JobZone
 
     JobDeque deques[kPriorities];  // this thread's jobs, by priority
 
@@ -118,6 +139,12 @@ struct Scheduler {
 
     // Constant, but for the unit tests: they set it before initialize().
     u64 spin_ns = kSpinNanoseconds;
+#if GE_ENABLE_ASSERTS
+    Watchdog watchdog;
+#endif
+    // For worker_stats(): when initialize() was called, and how long a tick is, once measured.
+    ClockPair started;
+    std::atomic<f64> ns_per_tick{0.0};
 
     std::atomic<bool> stopping{false};
     std::atomic<bool> initialized{false};
@@ -214,6 +241,7 @@ inline void finish_job(const JobSlot& job, bool looks_next) noexcept
 // Runs a job that has the fiber self to itself, unlike those that wait() runs.
 inline void call_and_finish(JobFiber& self, const JobSlot& job)
 {
+    const JobZone zone(job);
     job.call();
     self.scratch.reset();
     finish_job(job, true);
@@ -229,6 +257,9 @@ struct Handover {
     Mutex* mutex = nullptr;        // there; neither: put it back into its pool
     bool first = false;            // on the mutex's list: before all others
     const JobSlot* job = nullptr;  // for a large fiber: the job to run
+#if GE_ENABLE_ASSERTS
+    u64 site = 0;  // WaitNote::site
+#endif
 };
 
 // Makes to's context the current one of this thread, just before the switch to it.
@@ -238,6 +269,7 @@ GE_FORCEINLINE void enter_context(Worker& worker, JobFiber& to) noexcept
     context.memory_counters = worker.memory_counters;
     context.frame_arena = worker.frame_arena;
     context.job_worker = &worker;
+    GE_PROFILE_FIBER_SWITCH(context);
     set_current_fiber_context(&context);
 }
 
@@ -247,6 +279,16 @@ void switch_to(Worker& worker, os::Fiber& from, JobFiber& to, Handover& handover
 
 // The first thing to do after every switch, with the message it received.
 void finish_switch(void* message) noexcept;
+
+// Where the function that this is in returns to.
+[[nodiscard]] GE_FORCEINLINE u64 return_address() noexcept
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    return reinterpret_cast<u64>(_ReturnAddress());
+#else
+    return reinterpret_cast<u64>(__builtin_return_address(0));
+#endif
+}
 
 // About where the caller's stack pointer is. Not the address of a local variable: under
 // ASan that can be elsewhere.

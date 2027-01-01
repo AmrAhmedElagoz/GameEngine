@@ -22,7 +22,6 @@
 // For n new jobs, run() claims n idle threads, each by clearing its bit, so no two jobs
 // count on the same one. A claimed thread looks at all queues before it is idle again.
 
-#include <chrono>
 #include <fmt/base.h>
 #include <immintrin.h>
 
@@ -93,13 +92,13 @@ void push(Scheduler& scheduler, Worker* worker, Priority priority, u32 count, co
 }
 
 // Takes the oldest job of another thread's deque, whose bit in has_jobs is set.
-bool steal_from(Scheduler& scheduler, u32 victim, u32 priority, JobSlot& job) noexcept
+bool steal_from(Scheduler& scheduler, Worker& thief, u32 victim, u32 priority, JobSlot& job) noexcept
 {
     JobDeque& deque = scheduler.workers[victim].deques[priority];
     ThreadMask& has_jobs = scheduler.has_jobs[priority];
     for (;;) {
         switch (deque.steal(job)) {
-        case JobDeque::Steal::taken: return true;
+        case JobDeque::Steal::taken: thief.counters.steals.add(1); return true;
         case JobDeque::Steal::lost: _mm_pause(); continue;
         case JobDeque::Steal::empty: break;
         }
@@ -117,7 +116,7 @@ bool steal_from(Scheduler& scheduler, u32 victim, u32 priority, JobSlot& job) no
 }
 
 // Starts at the thread after this one, so that thieves spread over the victims.
-bool steal(Scheduler& scheduler, const Worker& worker, u32 priority, JobSlot& job) noexcept
+bool steal(Scheduler& scheduler, Worker& worker, u32 priority, JobSlot& job) noexcept
 {
     const ThreadMask& has_jobs = scheduler.has_jobs[priority];
     const u32 first_word = worker.index / 64;
@@ -132,7 +131,7 @@ bool steal(Scheduler& scheduler, const Worker& worker, u32 priority, JobSlot& jo
             victims &= below_self;
         }
         for (; victims != 0; victims &= victims - 1) {
-            if (steal_from(scheduler, word * 64 + static_cast<u32>(countr_zero(victims)), priority, job)) {
+            if (steal_from(scheduler, worker, word * 64 + static_cast<u32>(countr_zero(victims)), priority, job)) {
                 return true;
             }
         }
@@ -163,6 +162,7 @@ bool find_job(Scheduler& scheduler, Worker& worker, JobSlot& job) noexcept
 // main-thread job. self is the loop's fiber.
 GE_NOINLINE void run_special(Scheduler& scheduler, Worker& worker, JobFiber& self, const JobSlot& job) noexcept
 {
+    worker.counters.jobs.add(job.resumes() == nullptr ? 1 : 0);
     if (job.is_on_main() && !job.needs_large_stack()) {
         self.on_main = true;
         detail::call_and_finish(self, job);
@@ -197,13 +197,6 @@ bool may_find_job(const Scheduler& scheduler, const Worker& worker) noexcept
     return false;
 }
 
-// std::chrono until os has its clock (F5.9).
-u64 now_ns() noexcept
-{
-    const auto now = std::chrono::steady_clock::now().time_since_epoch();
-    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
-}
-
 // Spins until there may be jobs, or the main thread's own code can go on. False if neither
 // happened in time, or shutdown() has begun.
 bool spin(Scheduler& scheduler, Worker& worker) noexcept
@@ -215,7 +208,7 @@ bool spin(Scheduler& scheduler, Worker& worker) noexcept
     }
     const std::atomic<u64>& word = scheduler.spinning.words[worker.index / 64];
     const u64 self = ThreadMask::bit(worker.index);
-    const u64 end = now_ns() + scheduler.spin_ns;
+    const u64 end = detail::now_ns() + scheduler.spin_ns;
     do {
         for (u32 i = 0; i < 128; ++i) {  // about 5 us
             if ((word.load(std::memory_order_acquire) & self) == 0) {
@@ -232,7 +225,7 @@ bool spin(Scheduler& scheduler, Worker& worker) noexcept
         // If another program needs this CPU, now is the time to lose it, and not in the
         // middle of the next job.
         os::this_thread::yield();
-    } while (now_ns() < end && !scheduler.stopping.load(std::memory_order_relaxed));
+    } while (detail::now_ns() < end && !scheduler.stopping.load(std::memory_order_relaxed));
     return !scheduler.spinning.clear(worker.index);
 }
 
@@ -248,7 +241,17 @@ bool sleep(Scheduler& scheduler, Worker& worker) noexcept
     const bool stopping = scheduler.stopping.load(std::memory_order_seq_cst);
     const bool look_again = worker.waiter.ready.load(std::memory_order_seq_cst) != 0 || may_find_job(scheduler, worker);
     if (!look_again && !stopping) {
-        os::futex_wait(worker.wake_word, seen);
+        worker.counters.sleeps.add(1);
+#if GE_ENABLE_ASSERTS
+        if (worker.index == 1) {
+            while (!os::futex_wait_for(worker.wake_word, seen, scheduler.watchdog.interval_ns)) {
+                detail::look_for_deadlock(scheduler);
+            }
+        } else
+#endif
+        {
+            os::futex_wait(worker.wake_word, seen);
+        }
     }
     scheduler.sleeping.clear(worker.index);
     return look_again || !stopping;
@@ -257,13 +260,16 @@ bool sleep(Scheduler& scheduler, Worker& worker) noexcept
 // Waits until there may be jobs. False if there are none and shutdown() has begun.
 bool idle(Scheduler& scheduler, Worker& worker) noexcept
 {
+    worker.counters.idle.begin();
     // Its own deques are empty, since find_job() found nothing, and only this thread adds
     // to them.
     const u8* const order = detail::kSearchOrder[worker.search_order];
     for (u32 i = 0; i < worker.search_count; ++i) {
         scheduler.has_jobs[order[i]].clear(worker.index);
     }
-    return (scheduler.spin_ns != 0 && spin(scheduler, worker)) || sleep(scheduler, worker);
+    const bool go_on = (scheduler.spin_ns != 0 && spin(scheduler, worker)) || sleep(scheduler, worker);
+    worker.counters.idle.end();
+    return go_on;
 }
 
 // The thread's loop, on the fiber self: runs jobs, and waits while there are none. On a
@@ -285,6 +291,7 @@ void run_worker(JobFiber& self) noexcept
             run_special(scheduler, worker, self, job);
         } else if (find_job(scheduler, worker, job)) {
             if (job.is_plain()) [[likely]] {
+                worker.counters.jobs.add(1);
                 detail::call_and_finish(self, job);
             } else {
                 run_special(scheduler, worker, self, job);
@@ -382,6 +389,7 @@ void detail::small_fiber_main(void* user_data, void* message)
         worker.running = nullptr;
         worker.loop_fiber = nullptr;
         Handover handover{.fiber = &self};
+        GE_PROFILE_FIBER_SWITCH(*worker.thread_context);
         set_current_fiber_context(worker.thread_context);
         message = os::switch_fiber(self.fiber, worker.thread_fiber, &handover);
     }
@@ -416,6 +424,9 @@ void run(Span<const JobDecl> jobs, Counter* counter) noexcept
     if (counter != nullptr) {
         counter->add(count);
     }
+    if (detail::job_events_on()) [[unlikely]] {
+        detail::record_queued(count, counter);
+    }
     Worker* const worker = current_worker();
     const detail::OutsideCall outside(worker);
     // Neighbors of the same priority are added together.
@@ -447,6 +458,9 @@ void detail::run_inline(InlineInvoke invoke, const InlineCapture& capture, const
     if (counter != nullptr) {
         counter->add();
     }
+    if (job_events_on()) [[unlikely]] {
+        record_queued(1, counter);
+    }
     Worker* const worker = current_worker();
     const OutsideCall outside(worker);
     const auto make_slot = [&](u32) {
@@ -474,6 +488,9 @@ void run_on_main(const JobDecl& job, Counter* counter) noexcept
     GE_ASSERT(job.entry != nullptr, "JobDecl::entry is required");
     if (counter != nullptr) {
         counter->add();
+    }
+    if (detail::job_events_on()) [[unlikely]] {
+        detail::record_queued(1, counter);
     }
     const detail::OutsideCall outside(current_worker());
     JobSlot slot = JobSlot::make_decl(job, counter);

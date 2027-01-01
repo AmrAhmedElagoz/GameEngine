@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.9). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.12). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -35,12 +35,6 @@ using detail::Scheduler;
 using detail::Worker;
 using detail::WorkerPlan;
 using WorkerHeap = HeapAlloc<MemoryTag::jobs>;
-
-// Free small fibers that each thread keeps for itself. Measured (jobs/KT.md, 2026-12-31):
-// when every thread takes and frees fibers all the time, 4 cost a tenth of none; with a
-// microsecond of work in between, 8 are no faster than 4.
-constexpr u32 kCachedSmallFibers = 4;
-static_assert(kMaxFibers + (kMaxWorkers + 1) * (1 + kCachedSmallFibers) <= detail::FiberPool::kMaxFibers);
 
 Worker* allocate_workers(u32 count) noexcept
 {
@@ -124,12 +118,12 @@ Result<void> create_fibers(Scheduler& scheduler, const JobsDesc& desc) noexcept
         .stack_size = desc.small_stack,
         .waiting = desc.small_fibers,
         .threads = threads,
-        .cached_per_thread = kCachedSmallFibers,
+        .cached_per_thread = detail::kCachedSmallFibers,
     });
     if (!small) {
         return small;
     }
-    return scheduler.large_fibers.create({
+    const Result<void> large = scheduler.large_fibers.create({
         .entry = &detail::large_fiber_main,
         .stack = JobStack::large,
         .stack_size = desc.large_stack,
@@ -137,6 +131,18 @@ Result<void> create_fibers(Scheduler& scheduler, const JobsDesc& desc) noexcept
         .threads = threads,
         .cached_per_thread = 0,  // jobs with large stacks are few and long; a spare is 512 KiB
     });
+    if (!large) {
+        return large;
+    }
+#if GE_ENABLE_PROFILING
+    for (const detail::FiberPool* const pool : {&scheduler.small_fibers, &scheduler.large_fibers}) {
+        for (u32 i = 0; i < pool->fiber_count(); ++i) {
+            JobFiber& fiber = pool->fiber(i);
+            fiber.context.profiler_name = detail::fiber_track_name(fiber.stack, i);
+        }
+    }
+#endif
+    return {};
 }
 
 // "worker 3", and "worker 12 E" on an efficiency core of a hybrid CPU.
@@ -254,6 +260,12 @@ Result<void> initialize(const JobsDesc& desc) noexcept
     scheduler.workers = allocate_workers(plan.worker_count + 1);
     scheduler.worker_count = plan.worker_count;
     scheduler.main_thread_id = os::this_thread::id();
+    scheduler.started = detail::read_clocks();
+    scheduler.ns_per_tick.store(0.0, std::memory_order_relaxed);
+#if GE_ENABLE_ASSERTS
+    scheduler.watchdog.looks = 0;
+    scheduler.watchdog.warnings.store(0, std::memory_order_relaxed);
+#endif
     Worker& main_thread = scheduler.workers[0];
     main_thread.search_count = kPriorities - 1;  // not low
     main_thread.waiter.main_thread = &main_thread;
@@ -298,6 +310,7 @@ void shutdown() noexcept
     detail::run_loop_on_main();
     // And one may have let the last of these jobs run, and still be waking threads for it.
     wait_for_outside_calls(g_scheduler);
+    detail::log_statistics(g_scheduler);
     free_scheduler(g_scheduler);
     g_scheduler.initialized.store(false, std::memory_order_release);  // the last jobs may still call run()
 }

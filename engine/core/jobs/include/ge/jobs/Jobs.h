@@ -1,12 +1,7 @@
 #pragma once
 
-// The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
-// answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
-// worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
-// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7), Mutex (F6.8), scratch
-// memory (F6.9), callbacks of the I/O thread (F6.10).
-// high_water_marks() is declared only, and using it fails to link. The example,
-// tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
+// The job system (F6). The frame's stages are in ge/jobs/TaskGraph.h. An example that uses
+// the whole API: tests/unit/jobs/jobs_example_test.cpp.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
 // on a fiber. A Counter tracks a group of jobs; wait() parks the calling job's fiber
@@ -416,6 +411,34 @@ struct HighWaterMarks {
 // be slightly behind. Debug, Development and Profile record; Shipping does not, and
 // there every peak is 0.
 [[nodiscard]] GE_JOBS_API HighWaterMarks high_water_marks() noexcept;
+
+// --- Statistics and profiling (F6.12) -----------------------------------------------------
+
+// What one thread has done since initialize(). For one frame, take the difference between two
+// calls.
+struct WorkerStats {
+    u64 jobs = 0;     // that it ran, or started: a job that waits may go on on another thread
+    u64 steals = 0;   // jobs, or waiting ones that could go on, taken from another thread's queue
+    u64 sleeps = 0;   // how often it had nothing to do for so long that it slept
+    u64 idle_ns = 0;  // without a job: looking for one, or asleep
+};
+
+// worker: 0 is the main thread, whose own code counts neither as a job nor as idle; 1 to
+// worker_count() are the workers. When, where and with what results as high_water_marks().
+// shutdown() logs the sums, and at level debug every thread's. Which thread runs what differs
+// from run to run, so nothing but diagnostics may depend on it (D26).
+[[nodiscard]] GE_JOBS_API WorkerStats worker_stats(u32 worker) noexcept;
+
+// Tracy always shows the fibers, the zones inside jobs, and the stages of a TaskGraph. With job
+// events on, also every job as a zone with a number, and as messages who queues jobs, who waits
+// for which counter, and which job lets which one go on. Going back along these from the end of
+// a slow frame gives its critical path.
+//
+// Off by default: while a viewer is connected, they cost about 3 us per job, because all threads
+// share one lock in Tracy, so short jobs look longer than they are. Without a viewer, below
+// 0.1 us. Any thread, at any time; not in Shipping.
+GE_JOBS_API void set_profiler_job_events(bool enabled) noexcept;
+[[nodiscard]] GE_JOBS_API bool profiler_job_events() noexcept;
 
 // --- Implementation of the templates -------------------------------------------------------
 

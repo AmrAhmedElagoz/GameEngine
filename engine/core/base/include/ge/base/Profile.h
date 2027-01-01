@@ -6,6 +6,7 @@
 //   {
 //       GE_PROFILE_SCOPE;                    // a zone named after the function
 //       { GE_PROFILE_SCOPE_N("physics"); }   // a zone with its own name (a string literal)
+//       GE_PROFILE_SCOPE_DYNAMIC(stage.name);  // one with a name that is only known at run time
 //   }
 //   GE_PROFILE_FRAME;                        // once per frame, after the frame's work
 //   GE_PROFILE_THREAD_NAME("audio");         // engine threads are named by on_thread_start()
@@ -36,14 +37,19 @@
 // between. A free the viewer never saw
 // allocated (memory events switched on mid-run) is ignored in on-demand mode.
 //
-// Fibers. The job scheduler wraps each fiber switch in GE_PROFILE_FIBER_LEAVE and
-// GE_PROFILE_FIBER_ENTER(name) (F6.12), so zones follow a job to another thread.
-// The name pointer identifies the fiber: it must stay valid while the profiler
-// runs, and differ between fibers.
+// Fibers. Before every switch, the job scheduler says with GE_PROFILE_FIBER_SWITCH whose code
+// the thread runs next (F6.12), so a zone may stay open while its job waits and goes on on
+// another thread. The viewer shows each fiber as a track of its own.
+//
+// A viewer can connect at any time, while fibers run that it was told nothing about. It ends
+// the recording if a thread then leaves a fiber that it never entered, or if a zone ends on
+// another track than it began on. So every fiber remembers which connection knows that it runs
+// on its thread, and its first zone tells a new one.
 
 #include <atomic>
 
 #include "ge/base/Compiler.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/Types.h"
 #include "ge/base/api.h"
 
@@ -87,6 +93,12 @@ GE_BASE_API void set_profiler_memory_events(bool enabled) noexcept;
 // profiler is not running. Also renames the thread for debuggers (Tracy does both).
 GE_BASE_API void profiler_set_thread_name(const char* name) noexcept;
 
+// Whether a marker used now would be recorded: the profiler runs and a viewer is connected. For
+// code that has to work out what it records.
+[[nodiscard]] GE_BASE_API bool profiler_connected() noexcept;
+// A line of text at this moment, on the track of the running fiber or thread. Copied.
+GE_BASE_API void profiler_message(const char* text) noexcept;
+
 #if GE_ENABLE_PROFILING
 
 namespace detail {
@@ -110,28 +122,62 @@ GE_FORCEINLINE bool profiler_memory_on() noexcept
     return (g_profiler_state.load(std::memory_order_acquire) & both) == both;
 }
 
+// Only while profiler_on(). name: null for the site's own, else copied.
+[[nodiscard]] GE_BASE_API TracyCZoneCtx profile_zone_begin(const ___tracy_source_location_data* site,
+                                                           const char* name) noexcept;
+GE_BASE_API void profile_zone_end(TracyCZoneCtx zone) noexcept;
+GE_BASE_API void profile_zone_value(TracyCZoneCtx zone, u64 value) noexcept;
+GE_BASE_API void profile_zone_text(TracyCZoneCtx zone, const char* text) noexcept;
+GE_BASE_API void profile_fiber_switch(FiberContext& to) noexcept;
+
 // One zone: begun when constructed, ended when destroyed. Use GE_PROFILE_SCOPE.
 class ProfileZone {
 public:
-    GE_FORCEINLINE explicit ProfileZone(const ___tracy_source_location_data* site) noexcept
+    GE_FORCEINLINE explicit ProfileZone(const ___tracy_source_location_data* site, const char* name = nullptr) noexcept
     {
         if (profiler_on()) {
-            m_zone = ___tracy_emit_zone_begin(site, 1);
+            m_zone = profile_zone_begin(site, name);
         }
     }
     GE_FORCEINLINE ~ProfileZone()
     {
-        // active is 0 when the profiler was off or no viewer was connected.
-        if (m_zone.active != 0 && profiler_on()) {
-            ___tracy_emit_zone_end(m_zone);
+        if (is_recorded()) {
+            profile_zone_end(m_zone);
         }
     }
+    // False if the profiler was off when the zone began, or no viewer was connected.
+    [[nodiscard]] GE_FORCEINLINE bool is_recorded() const noexcept { return m_zone.active != 0 && profiler_on(); }
+
+    // Both only if is_recorded(). A number and a line of text that the viewer shows with this
+    // one zone; the text is copied.
+    void set_value(u64 value) const noexcept { profile_zone_value(m_zone, value); }
+    void set_text(const char* text) const noexcept { profile_zone_text(m_zone, text); }
+
     ProfileZone(const ProfileZone&) = delete;
     ProfileZone& operator=(const ProfileZone&) = delete;
 
 private:
     TracyCZoneCtx m_zone{};
 };
+
+// For tests: takes the place of a connected viewer, so that they see what one would be told,
+// without a network. Tracy gets none of it. Set it before other threads use markers.
+enum class ProfilerEvent : u8 {
+    fiber_enter,  // name: the fiber's
+    fiber_leave,
+    zone_begin,  // name: the zone's; zone: its number
+    zone_end,
+    zone_value,  // zone: the value
+    zone_text,   // name: the text
+    message,     // name: the text
+};
+struct ProfilerProbe {
+    // As if it had just connected, for the first time or again: a number not used before. 0: not
+    // connected.
+    std::atomic<u64> connection{0};
+    void (*on_event)(ProfilerEvent event, const char* name, u64 zone) noexcept = nullptr;
+};
+extern GE_BASE_API std::atomic<ProfilerProbe*> g_profiler_probe;
 
 }  // namespace detail
 
@@ -146,16 +192,19 @@ private:
 
 // The call site's source location: constant, so no guard and nothing to
 // initialize at run time. Tracy keeps its address.
-#    define GE_PROFILE_ZONE_(name)                                                                     \
+#    define GE_PROFILE_ZONE_(name, dynamic_name)                                                       \
         static constexpr ___tracy_source_location_data GE_PROFILE_CONCAT_(ge_profile_site_, __LINE__){ \
             name, __func__, __FILE__, static_cast<uint32_t>(__LINE__), 0};                             \
         const ::ge::detail::ProfileZone GE_PROFILE_CONCAT_(ge_profile_zone_, __LINE__)                 \
         {                                                                                              \
-            &GE_PROFILE_CONCAT_(ge_profile_site_, __LINE__)                                            \
+            &GE_PROFILE_CONCAT_(ge_profile_site_, __LINE__), dynamic_name                              \
         }
 
-#    define GE_PROFILE_SCOPE GE_PROFILE_ZONE_(nullptr)
-#    define GE_PROFILE_SCOPE_N(name) GE_PROFILE_ZONE_(name)
+#    define GE_PROFILE_SCOPE GE_PROFILE_ZONE_(nullptr, nullptr)
+#    define GE_PROFILE_SCOPE_N(name) GE_PROFILE_ZONE_(name, nullptr)
+// The viewer keeps statistics per name. While one is connected this copies the name each time,
+// so where the name is a literal, use GE_PROFILE_SCOPE_N.
+#    define GE_PROFILE_SCOPE_DYNAMIC(name) GE_PROFILE_ZONE_(nullptr, name)
 
 #    define GE_PROFILE_FRAME                       \
         do {                                       \
@@ -194,30 +243,26 @@ private:
             }                                                 \
         } while (false)
 
-#    define GE_PROFILE_FIBER_ENTER(name)       \
-        do {                                   \
-            if (::ge::detail::profiler_on()) { \
-                ___tracy_fiber_enter(name);    \
-            }                                  \
-        } while (false)
-#    define GE_PROFILE_FIBER_LEAVE             \
-        do {                                   \
-            if (::ge::detail::profiler_on()) { \
-                ___tracy_fiber_leave();        \
-            }                                  \
+// context: the FiberContext that the thread is about to run with. Right before the switch to it,
+// and before set_current_fiber_context().
+#    define GE_PROFILE_FIBER_SWITCH(context)                 \
+        do {                                                 \
+            if (::ge::detail::profiler_on()) {               \
+                ::ge::detail::profile_fiber_switch(context); \
+            }                                                \
         } while (false)
 
 #else  // profiling compiled out (Shipping)
 
 #    define GE_PROFILE_SCOPE static_cast<void>(0)
 #    define GE_PROFILE_SCOPE_N(name) static_cast<void>(0)
+#    define GE_PROFILE_SCOPE_DYNAMIC(name) static_cast<void>(0)
 #    define GE_PROFILE_FRAME static_cast<void>(0)
 #    define GE_PROFILE_THREAD_NAME(name) static_cast<void>(0)
 #    define GE_PROFILE_ALLOC(ptr, size) static_cast<void>(0)
 #    define GE_PROFILE_FREE(ptr) static_cast<void>(0)
 #    define GE_PROFILE_ALLOC_NAMED(ptr, size, name) static_cast<void>(0)
 #    define GE_PROFILE_FREE_NAMED(ptr, name) static_cast<void>(0)
-#    define GE_PROFILE_FIBER_ENTER(name) static_cast<void>(0)
-#    define GE_PROFILE_FIBER_LEAVE static_cast<void>(0)
+#    define GE_PROFILE_FIBER_SWITCH(context) static_cast<void>(0)
 
 #endif

@@ -197,7 +197,7 @@ TEST_CASE("context: a job takes its tag, prefix and message order to another thr
             before = context_test_clean() && context_test_of_this_thread();
             const FiberContext* const context = ge::current_fiber_context();
             {
-                GE_PROFILE_SCOPE;  // not recorded: the profiler is off. With it: F6.12
+                GE_PROFILE_SCOPE;  // the profiler is off here. With it: instrument_test.cpp
                 const MemoryTagScope outer(MemoryTag::strings);
                 const LogPrefixScope prefix("job");
                 const MemoryTagScope inner(MemoryTag::containers);

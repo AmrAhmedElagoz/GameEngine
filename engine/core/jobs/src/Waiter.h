@@ -31,6 +31,15 @@ namespace ge::jobs::detail {
 struct JobFiber;
 struct Worker;
 
+// For the watchdog (F6.12): what the waiting code waits for, and where. Atomic, because the
+// watchdog reads it while the code may go on. Debug and Development.
+struct WaitNote {
+    std::atomic<const void*> object{nullptr};  // the Counter or Mutex; null: it does not wait
+    std::atomic<bool> is_mutex{false};
+    std::atomic<u64> function{0};  // the job's; 0: the main thread's own code
+    std::atomic<u64> site{0};      // the return address of wait() or lock()
+};
+
 // One entry of a counter's or mutex's list: a job's fiber, the main thread's own code, or a thread
 // that is not the scheduler's. It lives in the JobFiber, in the Worker or on that thread's
 // stack, so there is no pool of them that could run out.
@@ -41,6 +50,9 @@ struct Waiter {
     JobFiber* fiber = nullptr;      // queue it
     Worker* main_thread = nullptr;  // set ready; its loop returns to its own code
     std::atomic<u32> ready{0};
+#if GE_ENABLE_ASSERTS
+    WaitNote note;
+#endif
 };
 
 struct CounterAccess {

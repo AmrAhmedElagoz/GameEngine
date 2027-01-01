@@ -61,9 +61,20 @@ void use_every_marker()
     GE_PROFILE_SCOPE;
     {
         GE_PROFILE_SCOPE_N("inner");
-        GE_PROFILE_FIBER_ENTER("profile_test fiber");
-        GE_PROFILE_SCOPE_N("on the fiber");
-        GE_PROFILE_FIBER_LEAVE;
+        GE_PROFILE_SCOPE_DYNAMIC("named at run time");
+        ge::FiberContext* const thread = ge::current_fiber_context();
+        ge::FiberContext fiber;
+        fiber.profiler_name = "profile_test fiber";
+        GE_PROFILE_FIBER_SWITCH(fiber);
+        ge::set_current_fiber_context(&fiber);
+        {
+            GE_PROFILE_SCOPE_N("on the fiber");
+            ge::profiler_message("message");
+        }
+        if (thread != nullptr) {
+            GE_PROFILE_FIBER_SWITCH(*thread);
+        }
+        ge::set_current_fiber_context(thread);
     }
     int block = 0;
     GE_PROFILE_ALLOC(&block, sizeof(block));
