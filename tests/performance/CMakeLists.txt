@@ -57,4 +57,9 @@ ge_add_benchmark(os fiber SOURCES os/fiber_benchmark.cpp NIGHTLY)
 # F5.7: Mutex against the OS's lock, 1 to N threads.
 ge_add_benchmark(os locks SOURCES os/lock_benchmark.cpp NIGHTLY)
 
+# --- jobs ---------------------------------------------------------------------------
+
+# F7.3, G6: the stress test, a program of its own and not a benchmark.
+add_subdirectory(jobs)
+
 ge_write_benchmark_manifest()
