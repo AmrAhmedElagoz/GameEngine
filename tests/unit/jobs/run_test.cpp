@@ -46,7 +46,8 @@ struct RunTestJobs {
     }
 };
 
-// Until wait() exists (F6.5). A lost job or wake ends the test here, not in a hang.
+// Not wait(), so that the main thread runs none of the jobs. A lost job or wake ends the
+// test here, not in a hang.
 template <class Condition>
 [[nodiscard]] bool run_test_until(const Condition& condition)
 {

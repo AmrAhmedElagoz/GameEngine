@@ -31,6 +31,7 @@
 
 #include <atomic>
 
+#include "Waiter.h"
 #include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
 #include "ge/base/NonCopyable.h"
@@ -41,6 +42,13 @@
 
 namespace ge::jobs::detail {
 
+struct JobSlot;
+
+// Stack that every fiber has on top of what its jobs were promised. wait() runs a job
+// inline only while the fiber is still within it (R33), so that job, too, finds all of its
+// own; it also limits how deep such jobs nest. Only pages that are used take memory.
+inline constexpr usize kInlineStack = 16 * usize{1024};
+
 // Aligned to 128 bytes because neighbors run on different threads.
 struct alignas(GE_FALSE_SHARING_SIZE) JobFiber : NonMovable {
     os::Fiber fiber;
@@ -48,12 +56,17 @@ struct alignas(GE_FALSE_SHARING_SIZE) JobFiber : NonMovable {
     // thread may still read it after another one took the fiber (FiberPool::take_shared).
     std::atomic<u32> next_free{0};
     JobStack stack = JobStack::small;  // which pool it goes back to
+
+    // For wait() (F6.5).
+    const void* inline_limit = nullptr;  // no job runs inline with the stack below this
+    const JobSlot* job = nullptr;        // the job that runs on this fiber
+    Waiter waiter;                       // while the job is parked
 };
 
 struct FiberPoolDesc {
     os::FiberEntry entry = nullptr;  // required; user_data is the JobFiber
     JobStack stack = JobStack::small;
-    usize stack_size = 64 * usize{1024};  // as os::FiberDesc
+    usize stack_size = 64 * usize{1024};  // as os::FiberDesc; create() adds kInlineStack
     u32 waiting = 0;                      // how many of its jobs can wait at once
     u32 threads = 1;                      // workers and the main thread
     u32 cached_per_thread = 0;            // free fibers a FiberCache keeps at most
@@ -101,6 +114,16 @@ public:
         fiber.next_free.store(kInUse, std::memory_order_relaxed);
 #endif
         return fiber;
+    }
+
+    // Makes sure that the cache has room for one more fiber. A thread that is about to go
+    // on with a waiting fiber calls this, because for a moment it holds one fiber more than
+    // create() counts on: its own, which it can put back only after the switch.
+    void make_room(FiberCache& cache) noexcept
+    {
+        if (cache.count != 0 && cache.count == m_cached_per_thread) {
+            spill(cache, m_cached_per_thread / 2);
+        }
     }
 
     // On any thread, with that thread's cache.

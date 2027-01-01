@@ -109,6 +109,30 @@ TEST_CASE("fiber pool: each fiber is handed out once, with its stack class and s
     pool.destroy();  // nothing cached: no flush needed
 }
 
+TEST_CASE("fiber pool: make_room leaves room for one more in a full cache, and other caches alone")
+{
+    for (const u32 cached : {0U, 1U, 4U}) {
+        FiberPool pool;
+        REQUIRE(pool.create(fiber_test_desc(16, 1, cached)));
+        FiberCache cache;
+        pool.make_room(cache);  // empty
+        CHECK(cache.count == 0);
+        JobFiber* fibers[4];
+        for (u32 i = 0; i < cached; ++i) {
+            fibers[i] = &pool.take(cache);
+        }
+        for (u32 i = 0; i < cached; ++i) {
+            pool.make_room(cache);
+            CHECK(cache.count == i);
+            pool.put(cache, *fibers[i]);
+        }
+        pool.make_room(cache);
+        CHECK(cache.count == cached / 2);
+        pool.flush(cache);
+        pool.destroy();
+    }
+}
+
 TEST_CASE("fiber pool: the fiber put back last is taken first; a full cache gives up its oldest")
 {
     FiberPool pool;

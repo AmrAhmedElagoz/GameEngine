@@ -42,16 +42,24 @@ Result<void> FiberPool::create(const FiberPoolDesc& desc) noexcept
     m_fewest_free.store(m_fiber_count, std::memory_order_relaxed);
 
     for (u32 i = 0; i < m_fiber_count; ++i) {
-        const Result<void> created = m_fibers[i].fiber.create({
+        JobFiber& fiber = m_fibers[i];
+        const usize stack_size = desc.stack_size + kInlineStack;
+        const Result<void> created = fiber.fiber.create({
             .entry = desc.entry,
-            .user_data = &m_fibers[i],
-            .stack_size = desc.stack_size,
+            .user_data = &fiber,
+            .stack_size = stack_size,
             .name = desc.stack == JobStack::small ? "job fiber" : "large job fiber",
         });
         if (!created) {
             destroy();
             return created;
         }
+        // Sanitizer builds have several times the stack, and use as much more of it.
+        const os::FiberStackBounds bounds = fiber.fiber.stack_bounds();
+        const auto* const high = static_cast<const char*>(bounds.high);
+        const auto enlarged = static_cast<usize>(high - static_cast<const char*>(bounds.low)) / stack_size;
+        fiber.inline_limit = high - kInlineStack * enlarged;
+        fiber.waiter.fiber = &fiber;
     }
     return {};
 }

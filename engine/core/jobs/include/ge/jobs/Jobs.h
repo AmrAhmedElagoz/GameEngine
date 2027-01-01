@@ -2,9 +2,9 @@
 
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
-// worker_count() (F6.2, F6.3), run() and Counter's add(), done() and value() (F6.4).
-// Everything else, wait() first of all, is declared only, and using it fails to link.
-// Until F6.5, poll Counter::value() to see that jobs have finished. The example,
+// worker_count() (F6.2, F6.3), run() (F6.4), Counter, wait(), run_and_wait() and
+// parallel_for() (F6.5). Main-thread jobs, Mutex and high_water_marks() are declared only,
+// and using them fails to link or stops the program with a message. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
@@ -27,6 +27,8 @@
 //     (below). The full list is in jobs/KT.md, Gotchas. Code on the main thread is the
 //     exception: it stays on the main thread (initialize() makes it a fiber that only
 //     the main thread resumes).
+//   - Until F6.8, a job must not wait with a MemoryTagScope or LogPrefixScope open: it
+//     would stay behind on the old thread. Debug and Development assert it on workers.
 //   - Nothing here allocates after initialize() or fails: jobs and fibers come from fixed
 //     pools sized by JobsDesc, and a parked fiber is its own wait-list entry. Running out
 //     of either is a fatal error with a message saying which, never a hang and never a
@@ -74,7 +76,8 @@ struct JobsDesc {
     //
     // Stack sizes are what a normal build needs, at least kMinFiberStack, and large_stack
     // is not below small_stack; sanitizer builds enlarge them (os::FiberDesc). Each job
-    // picks small or large (JobOptions::stack).
+    // picks small or large (JobOptions::stack), and has all of it, also when wait() runs it
+    // on top of the job that waits.
     u32 small_fibers = 128;
     usize small_stack = 64 * usize{1024};
     u32 large_fibers = 16;
@@ -82,6 +85,7 @@ struct JobsDesc {
 
     // Job slots: each worker's deque, the shared injection queue and the main thread's
     // queue hold this many jobs of each priority. Queued jobs beyond it are a fatal error.
+    // A waiting job that can go on takes a slot, too, until a thread picks it up.
     // 1 to kMaxQueueCapacity, rounded up to a power of two. A slot takes 64 bytes, and
     // memory only once it is used.
     u32 queue_capacity = 4096;
@@ -140,10 +144,16 @@ struct JobDecl {
     JobOptions options;
 };
 
+namespace detail {
+struct CounterAccess;
+struct Waiter;
+}  // namespace detail
+
 // Tracks a group of jobs: run() adds one per job before any of them can start, and
 // each job takes one away when it returns. Owned by the caller (a local, a member):
 // no pool and no allocation per batch. It must outlive its jobs and its waiters;
-// Debug and Development assert in the destructor that it is at 0 with no waiter.
+// Debug and Development assert in the destructor that it is at 0 with no waiter. It
+// counts to 2^30 - 1.
 // Aligned to 128 bytes because every worker that finishes a job writes it (jobs/KT.md,
 // Gotchas).
 class alignas(GE_FALSE_SHARING_SIZE) Counter : NonMovable {
@@ -162,10 +172,15 @@ public:
     GE_JOBS_API void done(u32 count = 1) noexcept;
 
     // A snapshot; it may change right after.
-    [[nodiscard]] u32 value() const noexcept { return m_value.load(std::memory_order_acquire); }
+    [[nodiscard]] u32 value() const noexcept { return m_state.load(std::memory_order_acquire) & kCountMask; }
 
 private:
-    std::atomic<u32> m_value{0};  // F6.5 adds the parked fibers
+    friend struct detail::CounterAccess;
+
+    static constexpr u32 kCountMask = (1U << 30) - 1;
+
+    std::atomic<u32> m_state{0};  // the count, and two bits about the waiters (src/Waiter.h)
+    detail::Waiter* m_waiters = nullptr;
 };
 
 // Queues jobs; returns at once. counter (optional) goes up by jobs.size() before any
@@ -187,15 +202,23 @@ template <class Fn>
     requires std::is_invocable_v<const Fn&>
 void run(const Fn& fn, Counter* counter = nullptr, const JobOptions& options = {}) noexcept;
 
-// Until counter is at 0. In a job, and on the main thread, the fiber parks and the
-// thread runs other jobs; the main thread's code always resumes on the main thread, a
-// job's on any worker. On any other engine thread (the I/O thread) the thread sleeps
-// on the futex. To wait for part of a group, give that part its own Counter: with only
-// 0 to wait for, exactly one done() is the last, and no other touches the counter
-// after its own decrement, so the waiter may destroy it (jobs/KT.md, 2026-12-31).
+// Until counter is at 0. First runs the counter's jobs that this thread queued last and
+// nobody has started, on the caller's own stack: that is cheaper than a switch, and a
+// recursion of jobs that wait needs few fibers. If others still run, then in a job, and on
+// the main thread, the fiber parks and the thread runs other jobs; the main thread's code
+// always resumes on the main thread, a job's on any thread, with its job's priority. The
+// main thread takes no low-priority jobs meanwhile, except the counter's own: a long one
+// would hold up the frame. On any other engine thread (the I/O thread) the thread sleeps
+// on a futex.
+//
+// A job must not wait for the counter that counts itself. To wait for part of a group, give
+// that part its own Counter: with only 0 to wait for, exactly one done() is the last, and no
+// other touches the counter after its own decrement, so the waiter may destroy it
+// (jobs/KT.md, 2026-12-31).
 GE_JOBS_API void wait(Counter& counter) noexcept;
 
-// Runs jobs and waits for them; the calling thread runs some of them itself.
+// Runs jobs and waits for them; the calling thread runs some of them itself, unless it
+// is not one of the scheduler's.
 GE_JOBS_API void run_and_wait(Span<const JobDecl> jobs) noexcept;
 
 // --- Data-parallel loops ------------------------------------------------------------------

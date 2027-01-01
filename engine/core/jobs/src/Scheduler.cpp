@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.4). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.5). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -92,19 +92,6 @@ void free_queues(Scheduler& scheduler) noexcept
     scheduler.slots = nullptr;
 }
 
-// What every small fiber runs. The loop is on the job fibers, not on the thread's own
-// stack, so a job that never waits needs no switch. A fiber goes back to the
-// pool when its thread ends, and the next thread that takes it continues here.
-void job_fiber_main(void* user_data, void* message)
-{
-    JobFiber& self = *static_cast<JobFiber*>(user_data);
-    for (;;) {
-        Worker& worker = *static_cast<Worker*>(message);
-        run_worker(worker, self);
-        message = os::switch_fiber(self.fiber, worker.thread_fiber, &self);
-    }
-}
-
 void worker_main(void* user_data)
 {
     Worker& worker = *static_cast<Worker*>(user_data);
@@ -112,9 +99,8 @@ void worker_main(void* user_data)
         ge::detail::fatal_error("Fatal: a job worker's thread could not become a fiber");
     }
     current_fiber_context()->job_worker = &worker;
-    JobFiber& first = g_scheduler.small_fibers.take(worker.small_fibers);
-    void* const last = os::switch_fiber(worker.thread_fiber, first.fiber, &worker);
-    g_scheduler.small_fibers.put(worker.small_fibers, *static_cast<JobFiber*>(last));
+    detail::Handover nothing;
+    detail::switch_to(worker, worker.thread_fiber, g_scheduler.small_fibers.take(worker.small_fibers), nothing);
     worker.thread_fiber.destroy();
 }
 
@@ -122,7 +108,7 @@ Result<void> create_fibers(Scheduler& scheduler, const JobsDesc& desc) noexcept
 {
     const u32 threads = scheduler.worker_count + 1;
     const Result<void> small = scheduler.small_fibers.create({
-        .entry = &job_fiber_main,
+        .entry = &detail::small_fiber_main,
         .stack = JobStack::small,
         .stack_size = desc.small_stack,
         .waiting = desc.small_fibers,
@@ -146,6 +132,7 @@ Result<void> create_fibers(Scheduler& scheduler, const JobsDesc& desc) noexcept
 Result<void> start_worker(Worker& worker, const WorkerPlan& plan) noexcept
 {
     worker.takes_background_first = plan.takes_background_first(worker.index);
+    worker.search_order = worker.takes_background_first ? 1 : 0;
     char name[os::Thread::kMaxNameLength + 1];
     const auto written = fmt::format_to_n(name, sizeof(name) - 1, "worker {}{}", worker.index,
                                           worker.takes_background_first ? " E" : "");
@@ -243,6 +230,11 @@ Result<void> initialize(const JobsDesc& desc) noexcept
     scheduler.workers = allocate_workers(plan.worker_count + 1);
     scheduler.worker_count = plan.worker_count;
     scheduler.main_thread_id = os::this_thread::id();
+    Worker& main_thread = scheduler.workers[0];
+    main_thread.search_count = kPriorities - 1;  // not low
+    main_thread.waiter.main_thread = &main_thread;
+    // The OS gives this stack at least 1 MiB, so an inline job finds more than enough.
+    main_thread.inline_limit = static_cast<const char*>(detail::stack_position()) - 128 * usize{1024};
     create_queues(scheduler, bit_ceil(desc.queue_capacity));
     current_fiber_context()->job_worker = &scheduler.workers[0];
 

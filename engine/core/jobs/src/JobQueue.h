@@ -16,6 +16,7 @@
 // it costs the same, one locked instruction per push and per pop.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -29,30 +30,63 @@
 
 namespace ge::jobs::detail {
 
+struct JobFiber;
+
 inline constexpr u32 kPriorities = 3;
 
 struct alignas(GE_CACHE_LINE) JobSlot {
     // First, so that it is aligned for every capture that Jobs.h allows. For a JobDecl:
     // its data pointer.
     unsigned char capture[kInlineCaptureBytes];
-    std::uintptr_t function;  // InlineInvoke, or JobDecl's JobEntry if kIsDecl is set
+    // InlineInvoke; JobDecl's JobEntry if kIsDecl is set; the JobFiber if kIsResume is.
+    std::uintptr_t function;
     // The Counter's address, and in its low bits, which a Counter's alignment leaves 0,
-    // the JobOptions and kIsDecl.
+    // the JobOptions and the kinds below.
     std::uintptr_t tail;
 
     static constexpr std::uintptr_t kPriorityMask = 0b0011;
     static constexpr std::uintptr_t kLargeStack = 0b0100;
     static constexpr std::uintptr_t kIsDecl = 0b1000;
+    static constexpr std::uintptr_t kIsResume = 0b1'0000;  // not a job: a waiting one that can go on
     static constexpr std::uintptr_t kLowBits = alignof(Counter) - 1;
-    static_assert(alignof(Counter) >= 64 && (kPriorityMask | kLargeStack | kIsDecl) <= kLowBits);
+    static_assert(alignof(Counter) >= 64 && (kPriorityMask | kLargeStack | kIsDecl | kIsResume) <= kLowBits);
 
     [[nodiscard]] static std::uintptr_t make_tail(Counter* counter, const JobOptions& options) noexcept
     {
         return reinterpret_cast<std::uintptr_t>(counter) | static_cast<std::uintptr_t>(options.priority)
             | (options.stack == JobStack::large ? kLargeStack : 0);
     }
-    [[nodiscard]] Counter* counter() const noexcept { return reinterpret_cast<Counter*>(tail & ~kLowBits); }
+    [[nodiscard]] static JobSlot make_decl(const JobDecl& decl, Counter* counter) noexcept
+    {
+        JobSlot job = {};
+        std::memcpy(job.capture, static_cast<const void*>(&decl.data), sizeof(decl.data));
+        job.function = reinterpret_cast<std::uintptr_t>(decl.entry);
+        job.tail = make_tail(counter, decl.options) | kIsDecl;
+        return job;
+    }
+    [[nodiscard]] static JobSlot make_resume(JobFiber& fiber, Priority priority) noexcept
+    {
+        JobSlot job = {};
+        job.function = reinterpret_cast<std::uintptr_t>(&fiber);
+        job.tail = static_cast<std::uintptr_t>(priority) | kIsResume;
+        return job;
+    }
+
+    [[nodiscard]] static Counter* counter_of(std::uintptr_t tail) noexcept
+    {
+        return reinterpret_cast<Counter*>(tail & ~kLowBits);
+    }
+
+    [[nodiscard]] Counter* counter() const noexcept { return counter_of(tail); }
     [[nodiscard]] bool needs_large_stack() const noexcept { return (tail & kLargeStack) != 0; }
+    [[nodiscard]] Priority priority() const noexcept { return static_cast<Priority>(tail & kPriorityMask); }
+    // A job for the loop's own stack: the usual kind.
+    [[nodiscard]] bool is_plain() const noexcept { return (tail & (kLargeStack | kIsResume)) == 0; }
+    // The fiber to go on with, or null if this is a job.
+    [[nodiscard]] JobFiber* resumes() const noexcept
+    {
+        return (tail & kIsResume) != 0 ? reinterpret_cast<JobFiber*>(function) : nullptr;
+    }
 
     void call() const
     {
@@ -143,6 +177,20 @@ public:
         return won;
     }
 
+    // JobSlot::tail of the job that pop() would take, without taking it. False if there is
+    // none. Another thread can still take it first.
+    [[nodiscard]] bool newest_tail(std::uintptr_t& tail) const noexcept
+    {
+        const i64 bottom = m_bottom.load(std::memory_order_relaxed) - 1;
+        if (m_top.load(std::memory_order_relaxed) > bottom) {
+            return false;
+        }
+        static_assert(offsetof(JobSlot, tail) == (kWords - 1) * sizeof(u64));
+        u64* const slot = m_words + (static_cast<usize>(bottom) & m_mask) * kWords;
+        tail = std::atomic_ref<u64>(slot[kWords - 1]).load(std::memory_order_relaxed);
+        return true;
+    }
+
     // --- Any thread -----------------------------------------------------------------------
 
     // The oldest job.
@@ -212,6 +260,10 @@ public:
         GE_ASSERT(has_single_bit(capacity));
         m_jobs = jobs;
         m_mask = capacity - 1;
+        // The queue is part of a global: the last run may have ended anywhere in it.
+        m_size.store(0, std::memory_order_relaxed);
+        m_first = 0;
+        m_peak = 0;
     }
 
     // Any thread. Adds count jobs, made by make_slot(i). False if they do not fit; then

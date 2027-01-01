@@ -265,6 +265,25 @@ TEST_CASE("injection queue: first in, first out, up to its capacity, also after 
 #endif
 }
 
+TEST_CASE("injection queue: starts anew with other memory, wherever the last run ended")
+{
+    std::vector<JobSlot> large(64);
+    std::vector<JobSlot> small(4);
+    InjectionQueue queue;
+    queue.init(large.data(), 64);
+    JobSlot job;
+    for (u64 i = 0; i < 40; ++i) {
+        REQUIRE(queue.push(1, [&](u32) { return queue_test_slot(i); }));
+        REQUIRE(queue.pop(job));
+    }
+    queue.init(small.data(), 4);
+    CHECK(queue.empty());
+    CHECK(queue.peak() == 0);
+    REQUIRE(queue.push(1, [&](u32) { return queue_test_slot(77); }));
+    REQUIRE(queue.pop(job));
+    CHECK(queue_test_number(job) == 77);
+}
+
 TEST_CASE("thread mask: one bit per thread, and one caller clears it")
 {
     ThreadMask mask;

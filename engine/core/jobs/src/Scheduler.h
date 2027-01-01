@@ -2,16 +2,28 @@
 
 // The job scheduler's state (F6). See ge/jobs/Jobs.h.
 //
-// So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), and the
-// queues and the loop that runs jobs (F6.4). Waiting (F6.5) comes next.
+// So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
+// queues and the loop that runs jobs (F6.4), and waiting (F6.5).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, sleeping and waking
+//   Wait.cpp       counters, wait(), switching between fibers, parallel_for()
+//
+// Which fiber runs what. Every thread that runs jobs is in run_worker(), on a small
+// fiber, and small jobs run on that same stack. When one of them waits, its fiber keeps
+// job and loop, and the thread goes on in the loop of another small fiber. When the job
+// can go on, some thread gives up its own fiber for that one, and with it the loop below
+// the job. A large job has a fiber to itself; the loop that started it, or that goes on
+// with it, waits on its small fiber until the job returns or waits.
 
 #include <atomic>
+#if defined(_MSC_VER) && !defined(__clang__)
+#    include <intrin.h>
+#endif
 
 #include "FiberPool.h"
 #include "JobQueue.h"
+#include "Waiter.h"
 #include "ge/base/Compiler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/NonCopyable.h"
@@ -20,6 +32,13 @@
 #include "ge/os/Thread.h"
 
 namespace ge::jobs::detail {
+
+// The order in which a thread looks for jobs: Worker::search_order picks the row, and
+// Worker::search_count says how many of its priorities the thread takes at all.
+inline constexpr u8 kSearchOrder[2][kPriorities] = {
+    {static_cast<u8>(Priority::high), static_cast<u8>(Priority::normal), static_cast<u8>(Priority::low)},
+    {static_cast<u8>(Priority::normal), static_cast<u8>(Priority::low), static_cast<u8>(Priority::high)},
+};
 
 // A thread that runs jobs: worker 0 is the main thread, the others are the scheduler's
 // own. Each worker's data is written by its own thread, except wake_word.
@@ -30,11 +49,20 @@ struct alignas(GE_FALSE_SHARING_SIZE) Worker : NonMovable {
     FiberCache large_fibers;
     u32 index = 0;
     bool takes_background_first = false;  // on an efficiency core: normal and low priority first
-    JobFiber* loop_fiber = nullptr;       // runs run_worker(); a large fiber returns to it
+    u8 search_order = 0;
+    // The main thread takes no low-priority jobs: it could not go on with the frame before
+    // a long one ends.
+    u8 search_count = kPriorities;
 
-    // This thread's jobs, by priority. The main thread's are all stolen, until it can
-    // wait (F6.5).
-    JobDeque deques[kPriorities];
+    JobFiber* running = nullptr;     // the fiber this thread is on; null: its own stack
+    JobFiber* loop_fiber = nullptr;  // the small one that runs run_worker()
+
+    // The main thread's own code, when it waits. ready ends run_worker().
+    Waiter waiter;
+    const void* inline_limit = nullptr;   // as JobFiber's, for the main thread's own stack
+    const JobSlot* inline_job = nullptr;  // the job that wait() runs on that stack
+
+    JobDeque deques[kPriorities];  // this thread's jobs, by priority
 
     // What the thread sleeps on. One per worker, so that a wake can pick the worker
     // (F6.1 review). Changed before every wake; written by other threads.
@@ -67,7 +95,8 @@ struct Scheduler {
     std::atomic<bool> initialized{false};
 };
 
-extern constinit Scheduler g_scheduler;
+// Exported for the unit tests only.
+GE_JOBS_API extern constinit Scheduler g_scheduler;
 
 // The Worker of the running thread, or null if it is not one of the scheduler's. A job
 // asks again after everything that can move it to another thread.
@@ -77,11 +106,59 @@ extern constinit Scheduler g_scheduler;
     return context != nullptr ? static_cast<Worker*>(context->job_worker) : nullptr;
 }
 
-// A worker's loop, on the fiber self: runs jobs, and sleeps while there are none. Returns
-// after shutdown() set stopping, once no queue has a job left.
-void run_worker(Worker& worker, JobFiber& self) noexcept;
+// --- Run.cpp ------------------------------------------------------------------------------
 
-// The entry of the large fibers. message is the JobSlot to run.
+// The entries of the fibers. message is a Handover.
+void small_fiber_main(void* user_data, void* message);
 void large_fiber_main(void* user_data, void* message);
+
+// Queues count copies of a job, on this thread's own queue if it has one, without waking
+// anybody.
+void push_copies(const JobSlot& job, u32 count) noexcept;
+
+// Wakes up to count sleeping threads.
+void wake(Scheduler& scheduler, u32 count) noexcept;
+void wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept;
+
+// True if any thread but except may have a job of this priority in its queue, or the
+// injection queue has one.
+[[nodiscard]] bool may_have_jobs(const Scheduler& scheduler, u32 priority, u32 except) noexcept;
+
+// looks_next: as in wake_waiters().
+inline void call_and_finish(const JobSlot& job, bool looks_next)
+{
+    job.call();
+    if (Counter* const counter = job.counter(); counter != nullptr) {
+        finish(*counter, 1, looks_next);
+    }
+}
+
+// --- Wait.cpp -----------------------------------------------------------------------------
+
+// What a fiber leaves to the code it switches to, because it cannot do it itself before
+// it is off its stack. Passed as os::switch_fiber()'s message.
+struct Handover {
+    JobFiber* fiber = nullptr;     // the one that switched away; null: nothing to do
+    Counter* counter = nullptr;    // park it there; null: put it back into its pool
+    const JobSlot* job = nullptr;  // for a large fiber: the job to run
+};
+
+// Every switch from job fibers and to them. Returns when from is resumed, for a job on any
+// thread: worker is out of date then.
+void switch_to(Worker& worker, os::Fiber& from, JobFiber& to, Handover& handover) noexcept;
+
+// The first thing to do after every switch, with the message it received.
+void finish_switch(void* message) noexcept;
+
+// About where the caller's stack pointer is. Not the address of a local variable: under
+// ASan that can be elsewhere.
+[[nodiscard]] GE_FORCEINLINE const void* stack_position() noexcept
+{
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _AddressOfReturnAddress();
+#else
+    return __builtin_frame_address(0);
+#endif
+}
 
 }  // namespace ge::jobs::detail
