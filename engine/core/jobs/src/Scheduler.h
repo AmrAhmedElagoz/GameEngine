@@ -4,7 +4,8 @@
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
 // queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
-// main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9).
+// main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9), and
+// threads that are not the scheduler's (F6.10).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
@@ -25,6 +26,7 @@
 #include "FiberPool.h"
 #include "JobQueue.h"
 #include "Waiter.h"
+#include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/NonCopyable.h"
@@ -117,6 +119,9 @@ struct Scheduler {
 
     std::atomic<bool> stopping{false};
     std::atomic<bool> initialized{false};
+
+    // How many calls of threads that are not the scheduler's are under way (OutsideCall).
+    alignas(GE_FALSE_SHARING_SIZE) std::atomic<u32> outside_calls{0};
 };
 
 // Exported for the unit tests only.
@@ -128,6 +133,38 @@ GE_JOBS_API extern constinit Scheduler g_scheduler;
 {
     const FiberContext* const context = current_fiber_context();
     return context != nullptr ? static_cast<Worker*>(context->job_worker) : nullptr;
+}
+
+// Around every part of a call that uses the scheduler after it has let somebody else go on:
+// a done(), run() or unlock() still wakes threads when the main thread may already be in
+// shutdown(), which joins the workers, but not the I/O thread. It begins before the write
+// that lets them go on, so shutdown() sees it. Never around a sleep: that would hold up
+// shutdown().
+class OutsideCall : NonMovable {
+public:
+    explicit OutsideCall(const Worker* caller) noexcept : m_outside(caller == nullptr)
+    {
+        if (m_outside) {
+            g_scheduler.outside_calls.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    ~OutsideCall()
+    {
+        if (m_outside) {
+            g_scheduler.outside_calls.fetch_sub(1, std::memory_order_release);
+        }
+    }
+
+private:
+    bool m_outside;
+};
+
+// In everything that touches another thread's Worker: a missing OutsideCall shows at once,
+// and not in the one run in which shutdown() comes at the wrong moment.
+inline void check_scheduler_stays() noexcept
+{
+    GE_ASSERT(current_worker() != nullptr || g_scheduler.outside_calls.load(std::memory_order_relaxed) != 0,
+              "a thread that is not the scheduler's wakes another one without an OutsideCall");
 }
 
 // --- Run.cpp ------------------------------------------------------------------------------

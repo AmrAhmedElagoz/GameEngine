@@ -109,8 +109,9 @@ void fill_cache(Cache& cache)
 void read_file_async(ge::jobs::Counter& done)
 {
     done.add();  // before the request starts
-    // ... the I/O thread (F6.10) finishes the read and calls done.done() ...
-    done.done();
+    // ... a request with &Counter::done_callback and &done; when the read has finished, the
+    // I/O thread calls it ...
+    ge::jobs::Counter::done_callback(&done);
 }
 
 // --- A game's main() ---------------------------------------------------------------------

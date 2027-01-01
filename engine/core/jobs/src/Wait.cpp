@@ -36,6 +36,7 @@ using detail::Handover;
 using detail::JobFiber;
 using detail::JobSlot;
 using detail::MutexAccess;
+using detail::OutsideCall;
 using detail::Scheduler;
 using detail::Waiter;
 using detail::Worker;
@@ -274,7 +275,11 @@ GE_NOINLINE void park(Worker& worker, Handover& handover) noexcept
 GE_NOINLINE void block(const Handover& handover) noexcept
 {
     Waiter waiter;
-    if (add_waiter(handover, waiter, false)) {
+    const bool waits = [&] {
+        const OutsideCall outside(nullptr);  // it may have to wake the others on the list
+        return add_waiter(handover, waiter, false);
+    }();
+    if (waits) {
         while (waiter.ready.load(std::memory_order_acquire) == 0) {
             os::futex_wait(waiter.ready, 0);
         }
@@ -401,6 +406,7 @@ void Counter::add(u32 count) noexcept
 
 void Counter::done(u32 count) noexcept
 {
+    const OutsideCall outside(current_worker());
     detail::finish(*this, count, false);
 }
 
@@ -463,6 +469,7 @@ GE_NOINLINE void Mutex::lock_slow() noexcept
 // The caller still has the lock.
 GE_NOINLINE void Mutex::unlock_slow() noexcept
 {
+    const OutsideCall outside(current_worker());
     u32 seen = m_state.load(std::memory_order_relaxed);
     for (u32 spins = 1;; ++spins) {
         if ((seen & MutexAccess::kListLocked) == 0) {
@@ -515,6 +522,7 @@ void detail::parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const v
         const u32 others = loop.batches - 1;
         const u32 helpers = others < g_scheduler.worker_count ? others : g_scheduler.worker_count;
         loop.helpers.add(helpers);
+        const OutsideCall outside(current_worker());
         push_copies(JobSlot::make_decl({.entry = &ParallelLoop::help, .data = &loop, .options = {.priority = priority}},
                                        &loop.helpers),
                     helpers);

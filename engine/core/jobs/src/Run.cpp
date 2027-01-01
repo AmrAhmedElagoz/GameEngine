@@ -321,6 +321,7 @@ bool detail::may_have_jobs(const Scheduler& scheduler, u32 priority, u32 except)
 
 void detail::wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept
 {
+    check_scheduler_stays();
     if (scheduler.sleeping.clear(worker.index)) {  // else it is awake, or somebody else wakes it
         worker.wake_word.fetch_add(1, std::memory_order_release);
         os::futex_wake(worker.wake_word, 1);
@@ -331,6 +332,7 @@ void detail::wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept
 // same few stay awake. The main thread last: busy with a job, it is late for its own code.
 void detail::wake(Scheduler& scheduler, u32 count) noexcept
 {
+    check_scheduler_stays();
     const auto but_main = [](u32 word) { return word == 0 ? ThreadMask::bit(0) : 0; };
     for (u32 word = 0; word < scheduler.mask_words; ++word) {
         count -= static_cast<u32>(popcount(scheduler.spinning.claim(word, count, but_main(word))));
@@ -415,6 +417,7 @@ void run(Span<const JobDecl> jobs, Counter* counter) noexcept
         counter->add(count);
     }
     Worker* const worker = current_worker();
+    const detail::OutsideCall outside(worker);
     // Neighbors of the same priority are added together.
     for (u32 first = 0; first < count;) {
         const Priority priority = jobs[first].options.priority;
@@ -444,6 +447,8 @@ void detail::run_inline(InlineInvoke invoke, const InlineCapture& capture, const
     if (counter != nullptr) {
         counter->add();
     }
+    Worker* const worker = current_worker();
+    const OutsideCall outside(worker);
     const auto make_slot = [&](u32) {
         JobSlot job;
         std::memcpy(job.capture, capture.bytes, sizeof(job.capture));
@@ -457,7 +462,7 @@ void detail::run_inline(InlineInvoke invoke, const InlineCapture& capture, const
         push_on_main(job);
         return;
     }
-    push(g_scheduler, current_worker(), options.priority, 1, make_slot);
+    push(g_scheduler, worker, options.priority, 1, make_slot);
     wake(g_scheduler, 1);
 }
 
@@ -470,6 +475,7 @@ void run_on_main(const JobDecl& job, Counter* counter) noexcept
     if (counter != nullptr) {
         counter->add();
     }
+    const detail::OutsideCall outside(current_worker());
     JobSlot slot = JobSlot::make_decl(job, counter);
     slot.tail |= JobSlot::kOnMain;
     detail::push_on_main(slot);

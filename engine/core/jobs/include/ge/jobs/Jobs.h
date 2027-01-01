@@ -4,7 +4,7 @@
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
 // worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
 // parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7), Mutex (F6.8), scratch
-// memory (F6.9).
+// memory (F6.9), callbacks of the I/O thread (F6.10).
 // high_water_marks() is declared only, and using it fails to link. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
@@ -118,9 +118,9 @@ struct JobsDesc {
 GE_JOBS_API Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
 // On the main thread, outside any job, after every Counter has reached 0. Waits until no
-// I/O callback is running (one may still be inside done(), F6.10), runs the jobs still
-// queued, main-thread jobs too, joins the workers, logs the high-water marks and frees the
-// stacks; asserts that MemoryTag::jobs holds no bytes afterwards (F6.13).
+// other thread is inside a call of this header (the I/O thread may still be in the done()
+// that let the main thread go on, F6.10), runs the jobs still queued, main-thread jobs too, joins the workers, logs the
+// high-water marks and frees the stacks; asserts that MemoryTag::jobs holds no bytes afterwards (F6.13).
 GE_JOBS_API void shutdown() noexcept;
 
 [[nodiscard]] GE_JOBS_API bool is_initialized() noexcept;
@@ -174,13 +174,22 @@ public:
 
     // Work that is not a job (an I/O completion, F6.10): add() before it starts,
     // done() when it ends, on any engine thread. The done() that reaches 0 wakes the
-    // waiters; it never runs a job itself.
+    // waiters; it never runs a job itself. It may take a lock and make system calls for
+    // that, so a thread that must never be late, like audio's, does not call it.
     //
     // done() releases and wait() acquires: after wait(), the waiter sees everything
     // the counted work wrote before its done(). A job's own done() comes after the job
     // returned.
     GE_JOBS_API void add(u32 count = 1) noexcept;
     GE_JOBS_API void done(u32 count = 1) noexcept;
+
+    // done() as a completion callback: a function and a pointer, here to the counter. That
+    // is how os reports a finished read, because it cannot know about counters (F5.6):
+    //   reads.add();                           // before the request starts
+    //   file.read({..., .on_done = &Counter::done_callback, .user_data = &reads});
+    //   ...
+    //   jobs::wait(reads);                     // sees the bytes
+    static void done_callback(void* counter) noexcept { static_cast<Counter*>(counter)->done(); }
 
     // A snapshot; it may change right after.
     [[nodiscard]] u32 value() const noexcept { return m_state.load(std::memory_order_acquire) & kCountMask; }

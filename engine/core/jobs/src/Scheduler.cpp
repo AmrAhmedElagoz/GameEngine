@@ -168,6 +168,14 @@ void stop_workers(Scheduler& scheduler) noexcept
     }
 }
 
+// Returns once no thread that is not the scheduler's is inside a call (OutsideCall).
+void wait_for_outside_calls(const Scheduler& scheduler) noexcept
+{
+    while (scheduler.outside_calls.load(std::memory_order_acquire) != 0) {
+        os::this_thread::yield();
+    }
+}
+
 // Undoes the rest of initialize(), once the workers have ended.
 void free_scheduler(Scheduler& scheduler) noexcept
 {
@@ -280,12 +288,16 @@ void shutdown() noexcept
     }
     GE_ASSERT(os::this_thread::id() == g_scheduler.main_thread_id,
               "jobs::shutdown() must run on the thread that called jobs::initialize()");
+    // One may be about to queue a job that its done() let go on: before the workers leave.
+    wait_for_outside_calls(g_scheduler);
     stop_workers(g_scheduler);
     // The main-thread jobs that are left, also those that the workers' last jobs queued, and
     // whatever these queue or let go on. Nobody else is there to run it, so this takes low
     // priority, too. The loop returns once it finds nothing, because stopping is set.
     g_scheduler.workers[0].search_count = detail::kPriorities;
     detail::run_loop_on_main();
+    // And one may have let the last of these jobs run, and still be waking threads for it.
+    wait_for_outside_calls(g_scheduler);
     free_scheduler(g_scheduler);
     g_scheduler.initialized.store(false, std::memory_order_release);  // the last jobs may still call run()
 }
