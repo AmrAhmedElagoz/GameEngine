@@ -46,7 +46,8 @@
 //     (JobRange::batch), never in completion order. The batch size decides which items
 //     are combined first, so in deterministic code it is a fixed constant, never derived
 //     from timing or from the number of workers.
-//   - Jobs that touch SDL or windows run on the main thread (run_on_main).
+//   - Jobs that touch SDL or windows run on the main thread (run_on_main), with
+//     JobStack::large if they call window functions.
 
 #include <atomic>
 #include <cstring>
@@ -278,6 +279,12 @@ void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority = P
 //
 // It may wait like any job, and then goes on on the main thread, at one of the same two
 // points. Others can start meanwhile. Keep them short: each one holds up the frame.
+//
+// A call that changes a window (its title, its size) can run the window procedure at once, and
+// with it code of input methods and overlays, for which JobStack::small is too little. Such
+// calls belong in a main-thread stage of the frame (TaskGraph.h), which has the thread's own
+// stack, or in a JobDecl with JobStack::large.
+//
 // Nothing runs them while the main thread's own code is busy or blocked, so that code must
 // not wait for one in any other way than with jobs::wait().
 GE_JOBS_API void run_on_main(const JobDecl& job, Counter* counter = nullptr) noexcept;

@@ -1,5 +1,5 @@
-// F6.11: how ge/jobs/TaskGraph.h is meant to be used. Draft for the API review: compiled in
-// every build (ge_api_draft), not linked until F6.11 is implemented; then it moves to
+// F6.11: how ge/jobs/TaskGraph.h is meant to be used. The API is reviewed: compiled in every
+// build (ge_api_draft), not linked until F6.11 is implemented; then it moves to
 // tests/unit/jobs/ and runs.
 
 #include <doctest/doctest.h>
@@ -23,7 +23,9 @@ using ge::jobs::TaskGraph;
 constexpr ge::u32 kBodies = 10'000;
 constexpr ge::u32 kBones = 2'000;
 constexpr ge::u32 kBatch = 256;  // a fixed constant, for the sum below (D26)
-constexpr ge::u64 kFrames = 5;
+constexpr ge::u64 kStepNs = ge::os::kNsPerSecond / 120;
+constexpr ge::u64 kMostPerFrame = 8 * kStepNs;
+constexpr ge::u64 kLastStep = 4;
 
 struct Body {
     float height;
@@ -43,9 +45,13 @@ struct FramePacket {
 };
 
 struct Game {
-    // Written by the input stage, read by those after it.
-    ge::u64 delta_ns = 0;
-    ge::u32 steps = 0;  // the simulation sees steps, never the clock (D26)
+    ge::u64 delta_ns = 0;    // written by the frame loop, between frames
+    ge::u64 unspent_ns = 0;  // of the input stage only: less than a step, for the next frame
+
+    // Written by the input stage, read by those after it. The simulation sees steps, never the
+    // clock or FrameInfo::index (D26).
+    ge::u32 steps = 0;
+    ge::u64 total_steps = 0;
     bool quit = false;
 
     // Each used by one stage at a time.
@@ -60,12 +66,17 @@ struct Game {
 // --- The stages ---------------------------------------------------------------------------
 
 // On the main thread: windows and SDL belong to it.
-void read_input(Game& game, ge::u64 frame)
+void read_input(Game& game)
 {
     // ... os::pump_events(), then the events of this frame ...
-    constexpr ge::u64 kStep = ge::os::kNsPerSecond / 120;
-    game.steps = static_cast<ge::u32>(game.delta_ns / kStep);
-    game.quit = frame >= kFrames;
+
+    // After a suspend or a long drag of the window the delta can be huge: drop what the game
+    // cannot catch up with.
+    game.unspent_ns += game.delta_ns < kMostPerFrame ? game.delta_ns : kMostPerFrame;
+    game.steps = static_cast<ge::u32>(game.unspent_ns / kStepNs);
+    game.unspent_ns %= kStepNs;
+    game.total_steps += game.steps;
+    game.quit = game.total_steps >= kLastStep;
 }
 
 // A stage is a job: it may use parallel_for() and wait(), and has scratch memory.
@@ -124,8 +135,7 @@ void prepare_rendering(Game& game, FrameInfo frame)
 // Once, at startup. game must outlive the graph's last frame.
 void declare_stages(TaskGraph& graph, Game& game)
 {
-    const StageId input = graph.add_stage("input", {}, [&game](FrameInfo frame) { read_input(game, frame.index); },
-                                          {.on_main = true});
+    const StageId input = graph.add_stage("input", {}, [&game](FrameInfo) { read_input(game); }, {.on_main = true});
 
     const StageId physics = graph.add_stage("physics", {input}, [&game](FrameInfo) { move_bodies(game); });
     const StageId animation = graph.add_stage("animation", {input}, [&game](FrameInfo) { animate(game); });
@@ -154,6 +164,9 @@ ge::u64 run_sandbox()
     {
         Game game;
         game.bodies.resize(kBodies);
+        for (Body& body : game.bodies) {
+            body = {.height = 0.0F, .speed = 1.0F};
+        }
         game.bones.resize(kBones);
 
         TaskGraph graph;
@@ -167,6 +180,12 @@ ge::u64 run_sandbox()
         }
         // No stage runs any more, so this thread may read everything.
         CHECK(ge::current_frame() > first);
+        CHECK(game.total_steps >= kLastStep);
+        float lowest = game.bodies[0].height;
+        for (const Body& body : game.bodies) {
+            lowest = body.height < lowest ? body.height : lowest;
+        }
+        CHECK(lowest > 0.0F);  // every body moved
         drawn_frames = game.drawn_frames;
     }
 

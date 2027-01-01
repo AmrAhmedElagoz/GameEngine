@@ -2,8 +2,8 @@
 
 // The frame task graph (F6.11): the stages of a frame and their order.
 //
-// DRAFT FOR THE API REVIEW: declared, not implemented; using it fails to link. The
-// questions are in jobs/KT.md. The example, tests/build/api_draft/task_graph_example.cpp,
+// The API is reviewed (jobs/KT.md has the questions and answers). NOT IMPLEMENTED YET: using
+// it fails to link. The example, tests/build/api_draft/task_graph_example.cpp,
 // is compiled in every build but not linked yet.
 //
 // Stages are declared once, at startup, and run every frame, each as one job. A stage
@@ -29,7 +29,12 @@
 // Rules
 //   - The graph knows the order, not the data. Two stages without an order between them
 //     must not write what the other reads or writes, and the order in which they run differs
-//     from frame to frame, so no result may depend on it (D26).
+//     from frame to frame, so no result may depend on it (D26). A lock does not help: two
+//     stages that add to one float under a lock have no data race, TSan reports nothing, and
+//     the sum still depends on which came first.
+//   - FrameInfo::index counts frames since the program started, and how many simulation steps
+//     a frame has depends on the clock. Code that must give the same result everywhere (D26)
+//     counts its own steps, and never seeds or hashes with the index.
 //   - A stage never runs twice at the same time, so data that only it uses needs no lock.
 //   - Phase 2 starts a frame's game stages while the render stages of the frame before still
 //     run. For that to need no change in the stages: use FrameInfo::index, never
@@ -85,7 +90,7 @@ public:
     // Adds a stage that starts when all those in after have ended; {} for the frame's
     // beginning. A stage can only come after stages that were added before it, so there are no
     // cycles, and nothing to check or build later. Name all of the direct ones; what comes
-    // before them is implied.
+    // before them is implied. One that is named twice counts once.
     //
     // fn takes a FrameInfo. It is copied into the graph, so the rules for a job's lambda hold:
     // at most kInlineCaptureBytes, trivially copyable, and what it refers to must outlive the
@@ -99,8 +104,11 @@ public:
                       const StageOptions& options = {}) noexcept;
 
     // Runs every stage once and returns when all have ended. On the main thread, outside any
-    // job, between initialize() and shutdown(). First runs the main-thread jobs queued so far
-    // (run_main_jobs()), so the frame loop need not.
+    // job, between initialize() and shutdown().
+    //
+    // It calls run_main_jobs(), so the frame loop need not. But first come the main-thread
+    // stages that can start at once, such as input: a queued job delays neither them nor what
+    // comes after them, and runs while the workers are already busy with the frame.
     //
     // Pass ge::advance_frame() (ge/base/Allocator.h). In all stages, the frame memory of this
     // frame and of the one before is valid. A second graph in the same loop gets the same
