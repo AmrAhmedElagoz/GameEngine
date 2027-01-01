@@ -110,6 +110,13 @@ public:
     // test only: in the shared build it could not call them otherwise.
     GE_JOBS_API Result<void> create(const FiberPoolDesc& desc) noexcept;
 
+    // Fibers that are not in the shared list: those in use, and those in a FiberCache. Exact
+    // only while no other thread takes or puts one.
+    [[nodiscard]] u32 fibers_away() const noexcept
+    {
+        return m_fiber_count - free_of(m_free.load(std::memory_order_acquire));
+    }
+
     // Frees the fibers and their stacks. All must be back in the shared list: put back
     // and flushed. Does nothing if the pool is empty.
     GE_JOBS_API void destroy() noexcept;

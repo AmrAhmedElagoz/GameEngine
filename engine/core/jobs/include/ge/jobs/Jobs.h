@@ -110,13 +110,23 @@ struct JobsDesc {
 // On the main thread, after os::initialize(). Starts the workers, creates the fiber
 // pool and makes the calling code a fiber that only the main thread resumes. Fails
 // with out_of_memory or the OS's code when threads or stacks can't be created, or
-// invalid_argument (a JobsDesc value out of its range), after undoing what it did.
+// invalid_argument (a JobsDesc value out of its range), after undoing what it did; with busy
+// if jobs of an earlier run still wait (shutdown()).
 GE_JOBS_API Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
-// On the main thread, outside any job, after every Counter has reached 0. Waits until no
-// other thread is inside a call of this header (the I/O thread may still be in the done()
-// that let the main thread go on, F6.10), runs the jobs still queued, main-thread jobs too, joins the workers, logs the
-// high-water marks and frees the stacks; asserts that MemoryTag::jobs holds no bytes afterwards (F6.13).
+// On the main thread, outside any job. Runs every job that is queued, main-thread jobs too,
+// and whatever these queue; nothing is cancelled. Waits for the jobs that wait for something
+// outside, such as a file, and for other threads that are inside a call of this header (the
+// I/O thread may still be in the done() that let the main thread go on). Then it joins the
+// workers, logs the high-water marks and frees the stacks; asserts that MemoryTag::jobs holds
+// no more bytes than before initialize().
+//
+// The workers leave once no job is queued: jobs that go on later run on the main thread, one
+// after the other. So wait for larger work before shutdown().
+//
+// If no job has run for 10 s and some still wait, they will not go on: a fatal error in Debug
+// and Development, after a log of which jobs wait and where. Otherwise it logs an error and
+// returns without freeing anything, so that a late done() does no harm.
 GE_JOBS_API void shutdown() noexcept;
 
 [[nodiscard]] GE_JOBS_API bool is_initialized() noexcept;

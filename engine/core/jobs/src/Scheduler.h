@@ -2,11 +2,11 @@
 
 // The job scheduler's state (F6). See ge/jobs/Jobs.h.
 //
-// So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
+// In it: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
 // queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
 // main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9),
-// threads that are not the scheduler's (F6.10), the frame task graph (F6.11), and what it
-// tells about itself (F6.12).
+// threads that are not the scheduler's (F6.10), the frame task graph (F6.11), what it tells
+// about itself (F6.12), and a shutdown that waits for jobs that wait (F6.13).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
@@ -60,6 +60,10 @@ inline constexpr u64 kSpinNanoseconds = 200'000;
 // microsecond of work in between, 8 are no faster than 4.
 inline constexpr u32 kCachedSmallFibers = 4;
 static_assert(kMaxFibers + (kMaxWorkers + 1) * (1 + kCachedSmallFibers) <= FiberPool::kMaxFibers);
+
+// How often in a row shutdown() waits Scheduler::shutdown_wait_ns for a job that waits, before
+// it gives up. Short waits and not one long one: a clock can run on while the computer sleeps.
+inline constexpr u32 kShutdownWaits = 10;
 
 // std::chrono until os has its clock (F5.9).
 [[nodiscard]] inline u64 now_ns() noexcept
@@ -139,9 +143,12 @@ struct Scheduler {
 
     // Constant, but for the unit tests: they set it before initialize().
     u64 spin_ns = kSpinNanoseconds;
+    u64 shutdown_wait_ns = 1'000'000'000;
 #if GE_ENABLE_ASSERTS
     Watchdog watchdog;
 #endif
+    // MemoryTag::jobs before initialize(): shutdown() has to bring it back to that.
+    i64 memory_before = 0;
     // For worker_stats(): when initialize() was called, and how long a tick is, once measured.
     ClockPair started;
     std::atomic<f64> ns_per_tick{0.0};
@@ -216,6 +223,13 @@ void wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept;
 
 // Runs the main thread's loop on a job fiber until it returns (run_worker() in Run.cpp).
 void run_loop_on_main() noexcept;
+
+// True if the main thread would find a job. Not in its own queues, where only it adds any.
+[[nodiscard]] bool main_may_find_job(const Scheduler& scheduler) noexcept;
+
+// For shutdown(), on the main thread's own stack: sleeps until there may be a job for it.
+// False if there was none for kShutdownWaits waits. Exported for the unit tests only.
+[[nodiscard]] GE_JOBS_API bool wait_for_last_job(Scheduler& scheduler) noexcept;
 
 // True if any thread but except may have a job of this priority in its queue, or the
 // injection queue has one.

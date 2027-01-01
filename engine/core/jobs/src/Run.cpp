@@ -506,6 +506,29 @@ void detail::run_loop_on_main() noexcept
     switch_to(main_thread, main_thread.thread_fiber, scheduler.small_fibers.take(main_thread.small_fibers), nothing);
 }
 
+bool detail::main_may_find_job(const Scheduler& scheduler) noexcept
+{
+    return may_find_job(scheduler, scheduler.workers[0]);
+}
+
+// As sleep(), but the workers have ended: only a thread that is not the scheduler's can let a
+// job go on.
+bool detail::wait_for_last_job(Scheduler& scheduler) noexcept
+{
+    Worker& main_thread = scheduler.workers[0];
+    for (u32 i = 0; i < kShutdownWaits; ++i) {
+        const u32 seen = main_thread.wake_word.load(std::memory_order_acquire);
+        scheduler.sleeping.set(0);
+        const bool found = may_find_job(scheduler, main_thread)
+            || os::futex_wait_for(main_thread.wake_word, seen, scheduler.shutdown_wait_ns);
+        scheduler.sleeping.clear(0);
+        if (found) {
+            return true;
+        }
+    }
+    return may_find_job(scheduler, main_thread);
+}
+
 // On a job fiber, not on the main thread's own stack: a job that waits then parks, and does
 // not hold up the caller.
 void run_main_jobs() noexcept

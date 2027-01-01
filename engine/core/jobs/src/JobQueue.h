@@ -339,6 +339,15 @@ struct alignas(GE_FALSE_SHARING_SIZE) ThreadMask : NonMovable {
     {
         return (words[thread / 64].load(std::memory_order_seq_cst) & bit(thread)) != 0;
     }
+    [[nodiscard]] bool is_empty() const noexcept
+    {
+        for (const std::atomic<u64>& word : words) {
+            if (word.load(std::memory_order_seq_cst) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
     void set(u32 thread) noexcept { words[thread / 64].fetch_or(bit(thread), std::memory_order_seq_cst); }
     // True if this call cleared it.
     bool clear(u32 thread) noexcept

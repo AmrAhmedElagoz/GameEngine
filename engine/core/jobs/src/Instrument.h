@@ -120,6 +120,10 @@ struct ClockPair {
 // The most jobs in use, and what each thread did, in the log. At the end of shutdown().
 void log_statistics(Scheduler& scheduler) noexcept;
 
+// When shutdown() gives up on jobs that wait: how many, and in Debug and Development which, for
+// what and where.
+GE_COLD void log_stuck_shutdown(Scheduler& scheduler, u32 waiting) noexcept;
+
 // --- Job events for the profiler ----------------------------------------------------------
 
 #if GE_ENABLE_PROFILING

@@ -364,4 +364,15 @@ void detail::look_for_deadlock(Scheduler& scheduler) noexcept
 
 #endif
 
+void detail::log_stuck_shutdown(Scheduler& scheduler, u32 waiting) noexcept
+{
+    GE_LOG(jobs, error,
+           "jobs::shutdown(): {} job(s) still wait after {:.0f} s in which no job ran: a Counter without its done(), "
+           "a Mutex that is still locked, or something slow outside the job system",
+           waiting, static_cast<f64>(scheduler.shutdown_wait_ns) * kShutdownWaits / 1e9);
+#if GE_ENABLE_ASSERTS
+    log_waiting(scheduler);
+#endif
+}
+
 }  // namespace ge::jobs

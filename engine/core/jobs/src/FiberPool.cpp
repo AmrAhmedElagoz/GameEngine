@@ -69,8 +69,7 @@ void FiberPool::destroy() noexcept
     if (m_fibers == nullptr) {
         return;
     }
-    GE_ASSERT(free_of(m_free.load(std::memory_order_acquire)) == m_fiber_count,
-              "the job system's fibers were freed while a job still ran or waited");
+    GE_ASSERT(fibers_away() == 0, "the job system's fibers were freed while a job still ran or waited");
     for (u32 i = 0; i < m_fiber_count; ++i) {
         m_fibers[i].~JobFiber();
     }

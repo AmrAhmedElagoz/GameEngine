@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.12). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.13). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -182,13 +182,52 @@ void wait_for_outside_calls(const Scheduler& scheduler) noexcept
     }
 }
 
-// Undoes the rest of initialize(), once the workers have ended.
-void free_scheduler(Scheduler& scheduler) noexcept
+// Once the workers have ended: the free fibers of all threads back into the pools.
+void flush_fibers(Scheduler& scheduler) noexcept
 {
     for (u32 i = 0; i <= scheduler.worker_count; ++i) {
         scheduler.small_fibers.flush(scheduler.workers[i].small_fibers);
         scheduler.large_fibers.flush(scheduler.workers[i].large_fibers);
     }
+}
+
+// Runs everything that the workers left: main-thread jobs, those that wait for a thread outside
+// the scheduler, and whatever these queue or let go on. Returns how many jobs still wait after
+// nobody has let one of them go on for a long time; 0: nothing is left, and no thread is inside
+// a call.
+u32 run_last_jobs(Scheduler& scheduler) noexcept
+{
+    for (;;) {
+        detail::run_loop_on_main();  // returns once it finds nothing, because stopping is set
+        // One may have let the last of these jobs run, and still be waking threads for it.
+        wait_for_outside_calls(scheduler);
+        if (detail::main_may_find_job(scheduler)) {
+            continue;
+        }
+        flush_fibers(scheduler);
+        const u32 waiting = scheduler.small_fibers.fibers_away() + scheduler.large_fibers.fibers_away();
+        if (waiting == 0 || !detail::wait_for_last_job(scheduler)) {
+            return waiting;
+        }
+    }
+}
+
+// The masks outlive the workers, so a bit that is left would fool the next initialize().
+[[maybe_unused]] bool is_quiet(const Scheduler& scheduler) noexcept
+{
+    for (const detail::ThreadMask& has_jobs : scheduler.has_jobs) {
+        if (!has_jobs.is_empty()) {
+            return false;
+        }
+    }
+    return scheduler.spinning.is_empty() && scheduler.sleeping.is_empty();
+}
+
+// Undoes the rest of initialize(), once the workers have ended.
+void free_scheduler(Scheduler& scheduler) noexcept
+{
+    GE_ASSERT(is_quiet(scheduler), "the job system has ended, but a thread still sleeps, spins or has jobs");
+    flush_fibers(scheduler);
     scheduler.small_fibers.destroy();
     scheduler.large_fibers.destroy();
     scheduler.workers[0].thread_fiber.destroy();
@@ -198,6 +237,10 @@ void free_scheduler(Scheduler& scheduler) noexcept
     scheduler.workers = nullptr;
     scheduler.worker_count = 0;
     scheduler.stopping.store(false, std::memory_order_relaxed);
+    // By now every other thread of the scheduler has ended, so the sum is exact.
+    GE_ASSERT(memory_tag_stats(MemoryTag::jobs).bytes <= scheduler.memory_before,
+              "the job system has ended, but MemoryTag::jobs holds {} bytes more than before it started",
+              memory_tag_stats(MemoryTag::jobs).bytes - scheduler.memory_before);
 }
 
 // False, after logging why, if a value is out of its range.
@@ -254,9 +297,14 @@ Result<void> initialize(const JobsDesc& desc) noexcept
     if (!is_valid(desc)) {
         return unexpected(ErrorCode::invalid_argument);
     }
+    if (scheduler.workers != nullptr) {
+        GE_LOG(jobs, error, "jobs::initialize(): jobs of the last run still wait, see the log of jobs::shutdown()");
+        return unexpected(ErrorCode::busy);
+    }
 
     WorkerPlan plan;
     detail::plan_workers(os::cpu_topology(), desc, plan);
+    scheduler.memory_before = memory_tag_stats(MemoryTag::jobs).bytes;
     scheduler.workers = allocate_workers(plan.worker_count + 1);
     scheduler.worker_count = plan.worker_count;
     scheduler.main_thread_id = os::this_thread::id();
@@ -295,24 +343,34 @@ Result<void> initialize(const JobsDesc& desc) noexcept
 
 void shutdown() noexcept
 {
-    if (!is_initialized()) {
+    if (g_scheduler.workers == nullptr) {  // not is_initialized(): an earlier call may have given up
         return;
     }
     GE_ASSERT(os::this_thread::id() == g_scheduler.main_thread_id,
               "jobs::shutdown() must run on the thread that called jobs::initialize()");
+    Worker& main_thread = g_scheduler.workers[0];
+    GE_ASSERT(main_thread.running == nullptr && main_thread.inline_job == nullptr && !main_thread.in_frame,
+              "jobs::shutdown() is for the main thread's own code, not for a job or a stage of a TaskGraph");
+    // Again after a call that gave up: the last jobs may use everything.
+    g_scheduler.initialized.store(true, std::memory_order_release);
     // One may be about to queue a job that its done() let go on: before the workers leave.
     wait_for_outside_calls(g_scheduler);
     stop_workers(g_scheduler);
-    // The main-thread jobs that are left, also those that the workers' last jobs queued, and
-    // whatever these queue or let go on. Nobody else is there to run it, so this takes low
-    // priority, too. The loop returns once it finds nothing, because stopping is set.
-    g_scheduler.workers[0].search_count = detail::kPriorities;
-    detail::run_loop_on_main();
-    // And one may have let the last of these jobs run, and still be waking threads for it.
-    wait_for_outside_calls(g_scheduler);
-    detail::log_statistics(g_scheduler);
-    free_scheduler(g_scheduler);
+    // Nobody else is there to run the last jobs, so the main thread takes low priority, too.
+    main_thread.search_count = detail::kPriorities;
+    const u32 waiting = run_last_jobs(g_scheduler);
+    if (waiting == 0) {
+        detail::log_statistics(g_scheduler);
+    }
     g_scheduler.initialized.store(false, std::memory_order_release);  // the last jobs may still call run()
+    if (waiting != 0) [[unlikely]] {
+        detail::log_stuck_shutdown(g_scheduler, waiting);
+        GE_ASSERT(waiting == 0, "jobs::shutdown(): {} job(s) still wait, see the log", waiting);
+        // Nothing is freed: what they wait for may still come, and writes to their fibers and
+        // the queues. The jobs never go on, unless shutdown() is called again.
+        return;
+    }
+    free_scheduler(g_scheduler);
 }
 
 bool is_initialized() noexcept
