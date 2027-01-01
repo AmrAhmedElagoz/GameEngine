@@ -3,7 +3,8 @@
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
 // worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
-// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7), Mutex (F6.8).
+// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7), Mutex (F6.8), scratch
+// memory (F6.9).
 // high_water_marks() is declared only, and using it fails to link. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
@@ -30,6 +31,12 @@
 //   - Every job has its own memory tag and log prefix, and starts with none, not with those
 //     of the code that queued it. A MemoryTagScope or LogPrefixScope may stay open across
 //     wait(): it goes with the job. Only the batches of parallel_for() have the caller's.
+//   - Memory that a job needs only itself comes from its scratch arena, at under 1 ns per
+//     block and without a lock: ge::ScratchAlloc for containers, ge::scratch_arena() for the
+//     rest (ge/base/StackAlloc.h). It stays valid across wait(), and all of it is free when
+//     the job ends, or the batch of a parallel_for(). So a result for another job never goes
+//     there: write it into memory of the code that waits, or into frame memory
+//     (ge::FrameAlloc), which is also better for more than 1 MiB.
 //   - Nothing here allocates after initialize() or fails: jobs and fibers come from fixed
 //     pools sized by JobsDesc, and a parked fiber is its own wait-list entry. Running out
 //     of either is a fatal error with a message saying which, never a hang and never a

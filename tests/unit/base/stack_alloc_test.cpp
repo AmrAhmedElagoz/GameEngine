@@ -3,7 +3,8 @@
 // newest block (and never one from before the innermost scope), one contiguous range
 // committed as it is needed and kept across pops (F2.7), large pages, memory counted
 // against the arena's tag, ASan poisoning after a pop, and the scope-order checks. The
-// memory comes from test_pages.h.
+// memory comes from test_pages.h. Also scratch memory outside jobs (F6.9): scratch_arena()
+// and ScratchAlloc on a thread of the engine; in jobs: tests/unit/jobs/scratch_test.cpp.
 //
 // The tags' byte counts are process-wide totals, so each case uses a tag the other
 // tests in this binary do not allocate under while it runs (strings), on this thread,
@@ -12,6 +13,7 @@
 #include <doctest/doctest.h>
 
 #include <cstring>
+#include <thread>
 
 #include "ge/base/Array.h"
 #include "ge/base/Bits.h"
@@ -239,6 +241,60 @@ TEST_CASE("reset frees every block and keeps at most kKeepBytes; destroying the 
     CHECK(pages.calls().release == 1);
 }
 
+TEST_CASE("release gives all memory back, and the arena starts again with the next block")
+{
+    TestPages pages;
+    const ge::i64 before = tag_bytes();
+    StackArena arena(kTag);
+    arena.release();  // nothing to give back
+    for (int round = 1; round <= 2; ++round) {
+        CHECK(arena.used_bytes() == 0);
+        std::memset(arena.allocate(100'000, 16), 1, 100'000);
+        CHECK(arena.used_bytes() == 100'000);
+        arena.release();
+        CHECK(arena.used_bytes() == 0);
+        CHECK(pages.calls().release == round);
+        CHECK(tag_bytes() == before);
+    }
+}
+
+TEST_CASE("every engine thread has a scratch arena, and gives its memory back when it ends")
+{
+    TestPages pages;
+    const auto run = [](auto&& body) {
+        std::thread thread([&body] {
+            ge::on_thread_start("scratch");
+            body();
+            ge::on_thread_exit();
+        });
+        thread.join();
+    };
+    run([] { static_cast<void>(ge::scratch_arena()); });
+    CHECK(pages.calls().total() == 0);          // no memory before the first block
+    for (int round = 1; round <= 2; ++round) {  // the second may get the first one's thread_local
+        run([] {
+            StackArena& arena = ge::scratch_arena();
+            CHECK(arena.used_bytes() == 0);
+            {
+                const StackScope scope(arena);
+                ge::Array<int, ge::ScratchAlloc> first;
+                ge::Array<int, ge::ScratchAlloc> second;
+                for (int i = 0; i < 1000; ++i) {
+                    first.push_back(i);
+                    second.push_back(-i);
+                }
+                CHECK(first.allocator().arena().depth() == 1);
+                CHECK(first[999] == 999);
+                CHECK(second[999] == -999);
+                CHECK(arena.used_bytes() >= 2000 * sizeof(int));
+            }
+            CHECK(arena.used_bytes() == 0);
+        });
+        CHECK(pages.calls().reserve == round);
+        CHECK(pages.calls().release == round);
+    }
+}
+
 TEST_CASE("an arena holds what it was made for, to the last byte, and no more")
 {
     constexpr usize kReserve = 256 * usize{1024};
@@ -377,5 +433,34 @@ TEST_CASE("scopes end in reverse order; a marker belongs to its arena")
             arena.reset();
         },
         "StackArena::reset with 1 scope(s) still open");
+}
+
+namespace {
+
+void stack_test_use_of_another_threads()
+{
+    ge::on_thread_start("main");
+    ge::Array<int, ge::ScratchAlloc> values;
+    std::thread other([&values] {
+        ge::on_thread_start("other");
+        values.push_back(1);
+    });
+    other.join();
+}
+
+}  // namespace
+
+TEST_CASE("misuse of scratch memory is asserted")
+{
+    const TestPages pages;
+    GE_EXPECT_DEATH(static_cast<void>(ge::scratch_arena()), "scratch memory on a thread without any");
+    GE_EXPECT_DEATH(
+        {
+            ge::on_thread_start("main");
+            static_cast<void>(ge::scratch_arena().allocate(100, 16));
+            ge::on_thread_exit();
+        },
+        "a thread ends with 100 bytes of scratch memory in use");
+    GE_EXPECT_DEATH(stack_test_use_of_another_threads(), "grown or freed by another job or thread than the one that");
 }
 #endif

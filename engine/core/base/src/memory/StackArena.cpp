@@ -15,6 +15,16 @@ StackArena::~StackArena()
     detail::page_region_close(m_region, m_tag);
 }
 
+void StackArena::release() noexcept
+{
+    GE_ASSERT(m_depth == 0, "StackArena::release with {} scope(s) still open", m_depth);
+    detail::page_region_close(m_region, m_tag);
+    m_cursor = nullptr;
+    m_limit = nullptr;
+    m_last = nullptr;
+    m_depth = 0;
+}
+
 // ASan builds come here for every allocation, and with Debug builds (F2.8's fill) for
 // every free and pop.
 void* StackArena::allocate_slow(usize size, usize align) noexcept
@@ -70,15 +80,17 @@ bool StackArena::try_grow_slow(void* ptr, usize old_size, usize new_size) noexce
     return true;
 }
 
-// Moves the arena back to cursor; null means its start.
+// Moves the arena back to cursor; null means its start. What follows m_cursor is poisoned
+// already, since it was committed or freed.
 void StackArena::rewind(char* cursor) noexcept
 {
     if (cursor == nullptr) {
         cursor = m_region.base;
     }
     if (cursor != nullptr) {
-        detail::fill_freed(cursor, static_cast<usize>(m_cursor - cursor));
-        detail::page_region_poison(cursor, static_cast<usize>(m_limit - cursor));
+        const auto freed = static_cast<usize>(m_cursor - cursor);
+        detail::fill_freed(cursor, freed);
+        detail::page_region_poison(cursor, freed);
     }
     m_cursor = cursor;
 }
@@ -96,7 +108,7 @@ void StackArena::pop_slow(const StackMarker& marker) noexcept
     m_depth = marker.depth - 1;
 }
 
-void StackArena::reset() noexcept
+void StackArena::reset_slow() noexcept
 {
     GE_ASSERT(m_depth == 0, "StackArena::reset with {} scope(s) still open", m_depth);
     rewind(nullptr);

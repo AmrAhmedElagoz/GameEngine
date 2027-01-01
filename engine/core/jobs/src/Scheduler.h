@@ -4,7 +4,7 @@
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
 // queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
-// main-thread jobs (F6.7), a context per fiber, and Mutex (F6.8).
+// main-thread jobs (F6.7), a context per fiber and Mutex (F6.8), scratch memory (F6.9).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
@@ -155,21 +155,29 @@ void run_loop_on_main() noexcept;
 // injection queue has one.
 [[nodiscard]] bool may_have_jobs(const Scheduler& scheduler, u32 priority, u32 except) noexcept;
 
-// A job's own part of the context. Scopes put back what they found, so a fiber has none
-// of it left when a job ends, and there is nothing to reset.
+// A job's own tag and prefix. Scopes put back what they found, so a fiber has none of them
+// left when a job ends, and there is nothing to reset.
 [[nodiscard]] inline bool is_clean(const FiberContext& context) noexcept
 {
     return context.memory_tag == kMemoryTagUnknown && context.log.prefix == nullptr;
 }
 
-// looks_next: as in wake_waiters().
-inline void call_and_finish(const JobSlot& job, bool looks_next)
+// The end of a job that has returned. Its scratch memory is free by then: nobody who waited
+// for the job may find it still readable by luck. looks_next: as in wake_waiters().
+inline void finish_job(const JobSlot& job, bool looks_next) noexcept
 {
-    job.call();
     GE_ASSERT(is_clean(*current_fiber_context()), "a job ended with a MemoryTagScope or LogPrefixScope open");
     if (Counter* const counter = job.counter(); counter != nullptr) {
         finish(*counter, 1, looks_next);
     }
+}
+
+// Runs a job that has the fiber self to itself, unlike those that wait() runs.
+inline void call_and_finish(JobFiber& self, const JobSlot& job)
+{
+    job.call();
+    self.scratch.reset();
+    finish_job(job, true);
 }
 
 // --- Wait.cpp -----------------------------------------------------------------------------

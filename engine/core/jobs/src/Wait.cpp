@@ -20,6 +20,7 @@
 #include "Scheduler.h"
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
+#include "ge/base/StackAlloc.h"
 #include "ge/jobs/Jobs.h"
 #include "ge/os/Fiber.h"
 #include "ge/os/Futex.h"
@@ -222,8 +223,9 @@ GE_NOINLINE void run_own_jobs_of(Counter& counter, JobFiber* fiber) noexcept
     // The main thread never leaves its own stack, so there the reference stays right too.
     const JobSlot*& running_job = fiber != nullptr ? fiber->job : current_worker()->inline_job;
     const JobSlot* const waiting_job = running_job;
-    // The jobs start with a clean one, as on a fiber of their own. The waiter's order of
-    // messages goes on: they are on the same thread, one after the other.
+    // The jobs start with a clean one, as on a fiber of their own. Their scratch memory comes
+    // after the waiter's, in the same arena. The waiter's order of messages goes on: they are
+    // on the same thread, one after the other.
     FiberContext& context = *current_fiber_context();
     const MemoryTagId waiting_tag = context.memory_tag;
     const char* const waiting_prefix = context.log.prefix;
@@ -233,7 +235,11 @@ GE_NOINLINE void run_own_jobs_of(Counter& counter, JobFiber* fiber) noexcept
         running_job = &job;
         context.memory_tag = kMemoryTagUnknown;
         context.log.prefix = nullptr;
-        detail::call_and_finish(job, false);
+        {
+            const StackScope scratch(*context.scratch_allocator);
+            job.call();
+        }
+        detail::finish_job(job, false);
     }
     running_job = waiting_job;
     context.memory_tag = waiting_tag;
@@ -290,8 +296,12 @@ struct ParallelLoop {
     // 64 bits: every thread takes one number too many.
     alignas(GE_FALSE_SHARING_SIZE) std::atomic<u64> next_batch{0};
 
+    // Each batch gives back the scratch memory it used, so that a thread that runs many needs
+    // no more than for one.
     void run_batches() noexcept
     {
+        const FiberContext* const context = current_fiber_context();
+        StackArena* const scratch = context != nullptr ? context->scratch_allocator : nullptr;
         for (;;) {
             const u64 taken = next_batch.fetch_add(1, std::memory_order_relaxed);
             if (taken >= batches) {
@@ -300,7 +310,11 @@ struct ParallelLoop {
             const auto batch = static_cast<u32>(taken);
             const u32 begin = batch * batch_size;
             const u32 left = count - begin;
+            const StackMarker before = scratch != nullptr ? scratch->push() : StackMarker{};
             invoke(fn, {.begin = begin, .end = begin + (batch_size < left ? batch_size : left), .batch = batch});
+            if (scratch != nullptr) {
+                scratch->pop(before);
+            }
         }
     }
 

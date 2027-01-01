@@ -27,9 +27,9 @@ struct FrameArena : FrameArenaHot {
     bool started = false;  // a buffer is active: FrameArenaHot::frame is valid
 };
 
-// Releases the arena's memory and empties it; it may be used again. The thread's exit
-// hook calls it, and uninstall_page_allocator() for the main thread: nothing may use the
-// arena's blocks afterwards.
-void release_frame_arena(FrameArena& arena) noexcept;
+// Releases the memory of the thread's frame arena and scratch arena (F6.9) and empties them;
+// they may be used again. context is the thread's own. The thread's exit hook calls it, and
+// uninstall_page_allocator() for the main thread: nothing may use their blocks afterwards.
+void release_thread_arenas(FiberContext& context) noexcept;
 
 }  // namespace ge::detail

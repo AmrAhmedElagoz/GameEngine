@@ -165,7 +165,7 @@ GE_NOINLINE void run_special(Scheduler& scheduler, Worker& worker, JobFiber& sel
 {
     if (job.is_on_main() && !job.needs_large_stack()) {
         self.on_main = true;
-        detail::call_and_finish(job, true);
+        detail::call_and_finish(self, job);
         self.on_main = false;
         return;
     }
@@ -285,7 +285,7 @@ void run_worker(JobFiber& self) noexcept
             run_special(scheduler, worker, self, job);
         } else if (find_job(scheduler, worker, job)) {
             if (job.is_plain()) [[likely]] {
-                detail::call_and_finish(job, true);
+                detail::call_and_finish(self, job);
             } else {
                 run_special(scheduler, worker, self, job);
             }
@@ -393,7 +393,7 @@ void detail::large_fiber_main(void* user_data, void* message)
         const JobSlot job = *static_cast<const Handover*>(message)->job;
         self.job = &job;
         self.on_main = job.is_on_main();
-        call_and_finish(job, true);
+        call_and_finish(self, job);
         self.on_main = false;
         Worker& worker = *current_worker();
         worker.running = worker.loop_fiber;

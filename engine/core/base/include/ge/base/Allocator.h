@@ -52,6 +52,9 @@
 // |                             |                 | frames                                         |
 // | PoolAlloc<Pool>             | Pool*           | one block of a pool (F2.6, PoolAlloc.h); more  |
 // |                             |                 | than a block is fatal                          |
+// | StackAlloc                  | StackArena*     | an arena freed by scopes (F2.5, StackAlloc.h)  |
+// | ScratchAlloc                | StackArena*     | the same, with the running job's own arena,    |
+// |                             |                 | emptied when the job ends (F6.9, StackAlloc.h) |
 // | AllocatorRef                | IAllocator*     | runtime choice: one virtual call per operation |
 
 #include <cstddef>

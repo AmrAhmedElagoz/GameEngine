@@ -24,6 +24,22 @@
 //
 //   ge::StackArena level(ge::MemoryTag::core, 256 * 1024 * 1024, ge::ArenaPages::large);
 //
+// Scratch memory (F6.9). Every job has an arena of its own, and so has every engine thread
+// for the code outside jobs; ScratchAlloc is the policy that uses it:
+//
+//   ge::Array<Hit, ge::ScratchAlloc> hits;          // in a job: gone when the job ends
+//
+//   const ge::StackScope scope(ge::scratch_arena()); // gone at the end of the scope
+//   void* block = ge::scratch_arena().allocate(size, align);
+//
+// It moves with the job, so a block stays valid across jobs::wait(). Nobody else may keep
+// one past the end of the job, or grow or free a container of it: hand results to other jobs
+// in memory of the code that waits for them, or in frame memory (FrameAlloc). Code outside
+// jobs has no end that would free anything, so there, open a StackScope first.
+//
+// Above kKeepBytes per job, use the heap or frame memory: the arena gives the rest back when
+// the job ends, and the next such job pays for it again, with ten times the heap's cost.
+//
 // Rules.
 // - Scopes end in reverse order: pop(marker) takes the innermost open marker of
 //   this arena (checked in Debug and Development).
@@ -32,8 +48,8 @@
 // - try_grow_in_place grows only the newest block (D7's address rule), and only one
 //   allocated inside the innermost scope: push() makes earlier blocks ungrowable
 //   until that scope is popped, so a pop never cuts into a block that grew.
-// - One arena is used by one thread at a time; nothing is locked. A per-fiber
-//   scratch arena (F6.9) moves with its fiber, which is fine.
+// - One arena is used by one thread at a time; nothing is locked. A job's scratch arena
+//   moves with its fiber, which is fine.
 // - Popping invalidates every block allocated after the marker. In ASan builds that
 //   memory is poisoned, so a use after the pop is reported; Debug builds overwrite it
 //   (MemoryDebug.h).
@@ -44,7 +60,9 @@
 // take the out-of-line path every time, to poison and unpoison.
 
 #include "ge/base/Allocator.h"
+#include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Types.h"
@@ -162,8 +180,26 @@ public:
 
     // Frees everything and gives memory beyond kKeepBytes back to the OS (not large
     // pages). No scope may be open.
-    GE_BASE_API void reset() noexcept;
+    GE_FORCEINLINE void reset() noexcept
+    {
+#if !GE_ASAN && !GE_MEMORY_FILL
+        if (m_region.committed <= kKeepBytes) [[likely]] {
+            GE_ASSERT(m_depth == 0, "StackArena::reset with {} scope(s) still open", m_depth);
+            m_cursor = m_region.base;
+            m_last = nullptr;
+            m_depth = 0;
+            return;
+        }
+#endif
+        reset_slow();
+    }
 
+    // Frees everything and gives all of the memory back; the arena may be used again. No
+    // scope may be open.
+    GE_BASE_API void release() noexcept;
+
+    // Bytes in use: from the arena's start to the end of the newest block.
+    [[nodiscard]] usize used_bytes() const noexcept { return static_cast<usize>(m_cursor - m_region.base); }
     [[nodiscard]] MemoryTag tag() const noexcept { return m_tag; }
     // Open scopes.
     [[nodiscard]] u32 depth() const noexcept { return m_depth; }
@@ -175,6 +211,7 @@ private:
     GE_BASE_API void deallocate_slow(void* ptr, usize size) noexcept;
     [[nodiscard]] GE_BASE_API bool try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept;
     GE_BASE_API void pop_slow(const StackMarker& marker) noexcept;
+    GE_BASE_API void reset_slow() noexcept;
     void rewind(char* cursor) noexcept;
 
     // The hot state first.
@@ -222,6 +259,55 @@ private:
     StackArena* m_arena;
 };
 
+// --- Scratch memory -----------------------------------------------------------------------
+
+// The arena of the running job or, outside jobs, of this engine thread. Ask once per
+// function rather than per block: it reads the context. Asserts on a thread that the engine
+// did not create, which has none.
+[[nodiscard]] GE_FORCEINLINE StackArena& scratch_arena() noexcept
+{
+    const FiberContext* const context = current_fiber_context();
+    GE_ASSERT(context != nullptr && context->scratch_allocator != nullptr,
+              "scratch memory on a thread without any: it is for engine threads and the jobs they run");
+    return *context->scratch_allocator;
+}
+
+// StackAlloc on the arena of the job that makes the container. Only that job uses it
+// (asserted in Debug and Development).
+class ScratchAlloc {
+public:
+    ScratchAlloc() noexcept : m_arena(&scratch_arena()) {}
+
+    [[nodiscard]] GE_FORCEINLINE void* allocate(usize size, usize align) noexcept
+    {
+        check_owner();
+        return m_arena->allocate(size, align);
+    }
+    GE_FORCEINLINE void deallocate(void* ptr, usize size) noexcept
+    {
+        check_owner();
+        m_arena->deallocate(ptr, size);
+    }
+    [[nodiscard]] GE_FORCEINLINE bool try_grow_in_place(void* ptr, usize old_size, usize new_size) noexcept
+    {
+        check_owner();
+        return m_arena->try_grow_in_place(ptr, old_size, new_size);
+    }
+    [[nodiscard]] static constexpr bool can_transfer(const void*) noexcept { return true; }
+    [[nodiscard]] StackArena& arena() const noexcept { return *m_arena; }
+
+private:
+    GE_FORCEINLINE void check_owner() const noexcept
+    {
+        GE_ASSERT(
+            m_arena == &scratch_arena(),
+            "a container with ScratchAlloc was grown or freed by another job or thread than the one that made it");
+    }
+
+    StackArena* m_arena;
+};
+
 static_assert(Allocator<StackAlloc>);
+static_assert(Allocator<ScratchAlloc>);
 
 }  // namespace ge

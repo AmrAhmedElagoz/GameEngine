@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.8). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.9). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 

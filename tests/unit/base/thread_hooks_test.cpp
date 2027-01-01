@@ -100,7 +100,7 @@ TEST_CASE(
     REQUIRE(seen.during != nullptr);
     CHECK(seen.tag == ge::kMemoryTagUnknown);
     CHECK(seen.has_counters);  // F2.2: a counter slot of its own
-    CHECK(seen.scratch == nullptr);
+    CHECK(seen.scratch != nullptr);  // F6.9: a scratch arena of its own (stack_alloc_test.cpp)
     // The control bits; the sticky flags (bits 0-5) may have been raised since the hook.
     CHECK((seen.mxcsr & ~0x3Fu) == kEngineMxcsr);
 #if GE_COMPILER_CLANG || GE_COMPILER_GCC

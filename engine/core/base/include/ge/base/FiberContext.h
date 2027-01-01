@@ -4,8 +4,9 @@
 //
 // Every fiber (and every engine thread that is not running one) has a small
 // context: the memory-tag scope and counter slot (F2.2), the frame arena (F2.4), the
-// scratch-allocator slot and the log context (F1.4). One thread-local pointer says which context the code running
-// on this thread belongs to; the job scheduler sets it on every switch (F6.8).
+// scratch arena (F6.9) and the log context (F1.4). One thread-local pointer says which
+// context the code running on this thread belongs to; the job scheduler sets it on every
+// switch (F6.8).
 //
 // Rules (also in base's KT.md):
 //   - Reach the pointer only through current_fiber_context() and
@@ -35,6 +36,8 @@
 #include "ge/base/api.h"
 
 namespace ge {
+
+class StackArena;  // ge/base/StackAlloc.h
 
 // Memory tag ids: MemoryTag values (ge/base/MemoryTag.h) as integers; 0 is Unknown.
 using MemoryTagId = u16;
@@ -71,7 +74,10 @@ struct FiberContext {
     // frame allocation here (fatal).
     detail::FrameArenaHot* frame_arena = nullptr;
 
-    void* scratch_allocator = nullptr;  // F2: this fiber's scratch allocator, or none
+    // What ScratchAlloc and scratch_arena() use (F6.9, ge/base/StackAlloc.h). A job's moves
+    // with it; a thread's own context has one of the thread. Null: no scratch memory here
+    // (asserted).
+    StackArena* scratch_allocator = nullptr;
 
     // The job system's data of the running thread, set by jobs like frame_arena (F6.4).
     // Null on threads that are not workers, and before jobs::initialize().

@@ -1,4 +1,5 @@
-// Frame arenas (F2.4): FrameAlloc's slow paths. See ge/base/Allocator.h.
+// Frame arenas (F2.4): FrameAlloc's slow paths (see ge/base/Allocator.h), and the end of a
+// thread's arenas.
 
 #include "memory/FrameArena.h"
 
@@ -7,6 +8,7 @@
 #include "ge/base/Assert.h"
 #include "ge/base/FiberContext.h"
 #include "ge/base/MemoryTag.h"
+#include "ge/base/StackAlloc.h"
 #include "memory/MemoryFill.h"
 #include "memory/PageRegion.h"
 
@@ -134,14 +136,25 @@ bool frame_try_grow_slow(void* ptr, usize old_size, usize new_size) noexcept
     return true;
 }
 
-void release_frame_arena(FrameArena& arena) noexcept
+void release_thread_arenas(FiberContext& context) noexcept
 {
-    for (FrameBuffer& buffer : arena.buffers) {
-        page_region_close(buffer.region, kFrameTag);
+    if (context.frame_arena != nullptr) {
+        auto& arena = static_cast<FrameArena&>(*context.frame_arena);
+        for (FrameBuffer& buffer : arena.buffers) {
+            page_region_close(buffer.region, kFrameTag);
+        }
+        const u32 thread_slot = arena.thread_slot;  // the thread's, not the memory's
+        arena = FrameArena{};
+        arena.thread_slot = thread_slot;
     }
-    const u32 thread_slot = arena.thread_slot;  // the thread's, not the memory's
-    arena = FrameArena{};
-    arena.thread_slot = thread_slot;
+    if (StackArena* const scratch = context.scratch_allocator; scratch != nullptr) {
+        // Else it grows for as long as the thread runs: unlike a job's, nothing empties it.
+        GE_ASSERT(scratch->used_bytes() == 0,
+                  "a thread ends with {} bytes of scratch memory in use: code outside jobs must open a StackScope on "
+                  "scratch_arena() before it allocates",
+                  scratch->used_bytes());
+        scratch->release();
+    }
 }
 
 }  // namespace ge::detail
