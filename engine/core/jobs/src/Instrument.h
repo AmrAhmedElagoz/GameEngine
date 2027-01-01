@@ -14,7 +14,11 @@
 // In Shipping nothing of this is left.
 
 #include <atomic>
-#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#    include <intrin.h>  // __rdtsc: MSVC has it only here
+#else
+#    include <immintrin.h>
+#endif
 
 #include "JobQueue.h"
 #include "Waiter.h"
