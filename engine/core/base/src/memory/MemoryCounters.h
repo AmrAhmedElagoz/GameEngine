@@ -17,7 +17,7 @@ struct TagCounter {
     std::atomic<i64> blocks{0};
 };
 
-// One slot. One writer at a time (the thread running the slot's context), so it
+// One slot. One writer, its thread, whichever context that runs (MemoryTag.h), so it
 // counts with a relaxed load and store, never a locked instruction; readers load.
 // GE_FALSE_SHARING_SIZE apart (a 128-byte line pair, or more), so two threads never
 // write the same line or the two halves of one prefetched pair.

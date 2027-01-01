@@ -59,7 +59,8 @@ struct FiberContext {
     // MemoryTagScope keeps the tag it replaced and puts it back (F2.2).
     MemoryTagId memory_tag = kMemoryTagUnknown;
 
-    // This context's memory counters (F2.2): set by attach_memory_counters(), null
+    // The running thread's memory counters (F2.2): a thread's own context gets them from
+    // attach_memory_counters(); the job scheduler sets a fiber's like frame_arena. Null
     // without a slot (allocations then count into the shared atomic bucket).
     detail::MemoryCounters* memory_counters = nullptr;
 

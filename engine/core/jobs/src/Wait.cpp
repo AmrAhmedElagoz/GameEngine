@@ -1,4 +1,4 @@
-// Counters, waiting and parallel_for (F6.5). See ge/jobs/Jobs.h.
+// Counters, waiting and parallel_for (F6.5), and Mutex (F6.8). See ge/jobs/Jobs.h.
 //
 // wait() in a job, step by step:
 //   1. Runs the counter's jobs that are still in this thread's own queue, inline (R33).
@@ -11,6 +11,9 @@
 // The lock in the counter's word is only ever held for a few instructions. Whoever
 // releases it looks at the count: if it reached 0 meanwhile, the last done() has found
 // the lock taken and left, and the waiters are the lock holder's to wake.
+//
+// Mutex::lock() parks in the same way, on the mutex's list. unlock() lets one waiter go on,
+// which then tries again.
 
 #include <immintrin.h>
 
@@ -31,9 +34,20 @@ using detail::g_scheduler;
 using detail::Handover;
 using detail::JobFiber;
 using detail::JobSlot;
+using detail::MutexAccess;
 using detail::Scheduler;
 using detail::Waiter;
 using detail::Worker;
+
+// Waits for the bit of a list, which is only ever held for a few instructions, unless its
+// holder lost its CPU.
+void spin_for_list(u32 spins) noexcept
+{
+    if (spins % 64 == 0) {
+        os::this_thread::yield();
+    }
+    _mm_pause();
+}
 
 // Lets one waiter go on. It may be gone before this returns. True if it is a fiber that is
 // now in a queue and needs a thread, whichever.
@@ -112,10 +126,7 @@ void take_and_resume(Counter& counter, bool looks_next) noexcept
             }
             continue;
         }
-        if (spins % 64 == 0) {  // the holder is not running
-            os::this_thread::yield();
-        }
-        _mm_pause();
+        spin_for_list(spins);
         seen = state.load(std::memory_order_acquire);
     }
     waiter.next = CounterAccess::waiters(counter);
@@ -129,6 +140,52 @@ void take_and_resume(Counter& counter, bool looks_next) noexcept
     }
     take_and_resume(counter, looks_next);
     return true;
+}
+
+// How often a job looks at a taken lock before it parks.
+constexpr u32 kMutexSpins = 100;
+
+// Puts a waiter on the mutex's list; it may go on before this returns. False if the mutex
+// is not locked any more: then the waiter was not added and the mutex was not written.
+[[nodiscard]] bool add_waiter(Mutex& mutex, Waiter& waiter, bool first) noexcept
+{
+    std::atomic<u32>& state = MutexAccess::state(mutex);
+    u32 seen = state.load(std::memory_order_relaxed);
+    for (u32 spins = 1;; ++spins) {
+        if ((seen & MutexAccess::kLocked) == 0) {
+            return false;
+        }
+        if ((seen & MutexAccess::kListLocked) == 0) {
+            if (state.compare_exchange_weak(seen, seen | MutexAccess::kListLocked | MutexAccess::kHasWaiters,
+                                            std::memory_order_acquire, std::memory_order_relaxed)) {
+                break;
+            }
+            continue;
+        }
+        spin_for_list(spins);
+        seen = state.load(std::memory_order_relaxed);
+    }
+    // The owner cannot unlock now: it needs the list, too.
+    Waiter* const last = MutexAccess::last(mutex);
+    if (last == nullptr) {
+        waiter.next = &waiter;
+        MutexAccess::set_last(mutex, &waiter);
+    } else {
+        waiter.next = last->next;
+        last->next = &waiter;
+        if (!first) {
+            MutexAccess::set_last(mutex, &waiter);
+        }
+    }
+    state.store(MutexAccess::kLocked | MutexAccess::kHasWaiters, std::memory_order_release);
+    return true;
+}
+
+// Puts a waiter where the handover says. Counter's and Mutex's conditions as above.
+[[nodiscard]] bool add_waiter(const Handover& handover, Waiter& waiter, bool looks_next) noexcept
+{
+    return handover.counter != nullptr ? add_waiter(*handover.counter, waiter, looks_next)
+                                       : add_waiter(*handover.mutex, waiter, handover.first);
 }
 
 // Takes the newest of this thread's own jobs if it is one of counter's that may run on
@@ -165,21 +222,32 @@ GE_NOINLINE void run_own_jobs_of(Counter& counter, JobFiber* fiber) noexcept
     // The main thread never leaves its own stack, so there the reference stays right too.
     const JobSlot*& running_job = fiber != nullptr ? fiber->job : current_worker()->inline_job;
     const JobSlot* const waiting_job = running_job;
+    // The jobs start with a clean one, as on a fiber of their own. The waiter's order of
+    // messages goes on: they are on the same thread, one after the other.
+    FiberContext& context = *current_fiber_context();
+    const MemoryTagId waiting_tag = context.memory_tag;
+    const char* const waiting_prefix = context.log.prefix;
     JobSlot job;
     // The job may wait itself and go on elsewhere, so the thread is looked up each time.
     while (counter.value() != 0 && take_own_job_of(g_scheduler, *current_worker(), counter, on_large_stack, job)) {
         running_job = &job;
+        context.memory_tag = kMemoryTagUnknown;
+        context.log.prefix = nullptr;
         detail::call_and_finish(job, false);
     }
     running_job = waiting_job;
+    context.memory_tag = waiting_tag;
+    context.log.prefix = waiting_prefix;
 }
 
-// Parks the running code until counter is at 0; the thread runs other jobs.
-void park(Worker& worker, Counter& counter) noexcept
+// Parks the running code until the counter in handover is at 0, or its mutex was unlocked;
+// the thread runs other jobs. Not inlined, like everything here that only some waits need:
+// wait() and run_own_jobs_of() are in every level of a recursion of jobs, and the smaller
+// their frames, the deeper it goes before it costs fibers.
+GE_NOINLINE void park(Worker& worker, Handover& handover) noexcept
 {
-    Handover handover;
     if (JobFiber* const self = worker.running; self != nullptr) {
-        handover = {.fiber = self, .counter = &counter};
+        handover.fiber = self;
         // A large fiber has the thread's loop on a small one, which waits for it.
         JobFiber& next = self->stack == JobStack::small ? g_scheduler.small_fibers.take(worker.small_fibers)
                                                         : *worker.loop_fiber;
@@ -188,11 +256,23 @@ void park(Worker& worker, Counter& counter) noexcept
     }
     // The main thread's own code. Only this thread resumes it, so it can go on the list
     // before the switch.
-    if (!add_waiter(counter, worker.waiter, false)) {
+    if (!add_waiter(handover, worker.waiter, false)) {
         return;
     }
-    detail::switch_to(worker, worker.thread_fiber, g_scheduler.small_fibers.take(worker.small_fibers), handover);
+    Handover nothing;
+    detail::switch_to(worker, worker.thread_fiber, g_scheduler.small_fibers.take(worker.small_fibers), nothing);
     worker.waiter.ready.store(0, std::memory_order_relaxed);
+}
+
+// The same for a thread that is not one of the scheduler's.
+GE_NOINLINE void block(const Handover& handover) noexcept
+{
+    Waiter waiter;
+    if (add_waiter(handover, waiter, false)) {
+        while (waiter.ready.load(std::memory_order_acquire) == 0) {
+            os::futex_wait(waiter.ready, 0);
+        }
+    }
 }
 
 // What the threads of one parallel_for share, on the caller's stack.
@@ -202,6 +282,9 @@ struct ParallelLoop {
     u32 count;
     u32 batch_size;
     u32 batches;
+    // The caller's, for all batches: whoever runs one, its memory counts for the same tag.
+    MemoryTagId memory_tag;
+    const char* log_prefix;
 
     Counter helpers;
     // 64 bits: every thread takes one number too many.
@@ -220,6 +303,17 @@ struct ParallelLoop {
             invoke(fn, {.begin = begin, .end = begin + (batch_size < left ? batch_size : left), .batch = batch});
         }
     }
+
+    static void help(void* data) noexcept
+    {
+        ParallelLoop& loop = *static_cast<ParallelLoop*>(data);
+        FiberContext& context = *current_fiber_context();
+        context.memory_tag = loop.memory_tag;
+        context.log.prefix = loop.log_prefix;
+        loop.run_batches();
+        context.memory_tag = kMemoryTagUnknown;
+        context.log.prefix = nullptr;
+    }
 };
 
 }  // namespace
@@ -228,16 +322,16 @@ struct ParallelLoop {
 
 void detail::finish_switch(void* message) noexcept
 {
-    // A copy: it is on the stack of the fiber that switched, which may go on elsewhere as
-    // soon as it is on a list.
-    const Handover handover = *static_cast<const Handover*>(message);
+    // It is on the stack of the fiber that switched, which may go on elsewhere as soon as it
+    // is on a list: nothing here reads it after that.
+    const Handover& handover = *static_cast<const Handover*>(message);
     if (handover.fiber == nullptr) {
         return;
     }
     JobFiber& fiber = *handover.fiber;
-    if (handover.counter != nullptr) {
+    if (handover.counter != nullptr || handover.mutex != nullptr) {
         // Only a thread's loop is switched to like this, so it looks for a job next.
-        if (!add_waiter(*handover.counter, fiber.waiter, true)) {
+        if (!add_waiter(handover, fiber.waiter, true)) {
             wake_for_fibers(resume(fiber.waiter) ? 1 : 0, true);
         }
         return;
@@ -256,12 +350,13 @@ void detail::switch_to(Worker& worker, os::Fiber& from, JobFiber& to, Handover& 
     if (to.stack == JobStack::small) {
         worker.loop_fiber = &to;
     }
+    enter_context(worker, to);
     finish_switch(os::switch_fiber(from, to.fiber, &handover));
 }
 
 // --- Counter ------------------------------------------------------------------------------
 
-void detail::wake_waiters(Counter& counter, bool looks_next) noexcept
+GE_NOINLINE void detail::wake_waiters(Counter& counter, bool looks_next) noexcept
 {
     std::atomic<u32>& state = CounterAccess::state(counter);
     u32 seen = state.load(std::memory_order_acquire);
@@ -305,30 +400,83 @@ void wait(Counter& counter) noexcept
         const JobSlot* const job = worker->running != nullptr ? worker->running->job : worker->inline_job;
         GE_ASSERT(job == nullptr || job->counter() != &counter,
                   "a job waits for the counter that counts itself: it would never go on");
-        // Until every fiber has a context of its own (F6.8), these would stay behind on
-        // this thread. The main thread's own code may have some open.
-        const FiberContext& context = *current_fiber_context();
-        GE_ASSERT(worker->index == 0 || (context.memory_tag == kMemoryTagUnknown && context.log.prefix == nullptr),
-                  "jobs::wait() in a job with a MemoryTagScope or LogPrefixScope open (allowed from F6.8 on)");
     }
 #endif
     if (counter.value() == 0) {
         return;
     }
     if (worker == nullptr) {
-        Waiter waiter;
-        if (add_waiter(counter, waiter, false)) {
-            while (waiter.ready.load(std::memory_order_acquire) == 0) {
-                os::futex_wait(waiter.ready, 0);
-            }
-        }
+        block({.counter = &counter});
         return;
     }
     run_own_jobs_of(counter, worker->running);
     if (counter.value() != 0) {
-        park(*current_worker(), counter);
+        Handover handover{.counter = &counter};
+        park(*current_worker(), handover);
     }
 }
+
+// --- Mutex --------------------------------------------------------------------------------
+
+GE_NOINLINE void Mutex::lock_slow() noexcept
+{
+#if GE_ENABLE_ASSERTS
+    const FiberContext* const self = current_fiber_context();
+    GE_ASSERT(self == nullptr || m_owner.load(std::memory_order_relaxed) != self,
+              "a job locks a jobs::Mutex that it holds already, or that a job holds which waits for it: it would "
+              "never go on");
+#endif
+    for (bool waited = false;; waited = true) {
+        for (u32 i = 0; i < kMutexSpins; ++i) {
+            u32 seen = m_state.load(std::memory_order_relaxed);
+            if ((seen & kLocked) == 0
+                && m_state.compare_exchange_weak(seen, seen | kLocked, std::memory_order_acquire,
+                                                 std::memory_order_relaxed)) {
+                return;
+            }
+            _mm_pause();
+        }
+        // One that has waited before, and found the lock taken again, is next.
+        Handover handover{.mutex = this, .first = waited};
+        if (Worker* const worker = current_worker(); worker != nullptr) {
+            park(*worker, handover);
+        } else {
+            block(handover);
+        }
+    }
+}
+
+// The caller still has the lock.
+GE_NOINLINE void Mutex::unlock_slow() noexcept
+{
+    u32 seen = m_state.load(std::memory_order_relaxed);
+    for (u32 spins = 1;; ++spins) {
+        if ((seen & MutexAccess::kListLocked) == 0) {
+            if (m_state.compare_exchange_weak(seen, seen | MutexAccess::kListLocked, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) {
+                break;
+            }
+            continue;
+        }
+        spin_for_list(spins);
+        seen = m_state.load(std::memory_order_relaxed);
+    }
+    Waiter* const last = MutexAccess::last(*this);
+    Waiter* const first = last->next;
+    u32 left = MutexAccess::kHasWaiters;
+    if (first == last) {
+        MutexAccess::set_last(*this, nullptr);
+        left = 0;
+    } else {
+        last->next = first->next;
+    }
+    // With both bits taken, nobody else has changed the word. From here on the mutex may be
+    // gone, and another one may have the lock.
+    m_state.store(left, std::memory_order_release);
+    wake_for_fibers(resume(*first) ? 1 : 0, false);
+}
+
+// --- Loops --------------------------------------------------------------------------------
 
 void run_and_wait(Span<const JobDecl> jobs) noexcept
 {
@@ -340,19 +488,20 @@ void run_and_wait(Span<const JobDecl> jobs) noexcept
 void detail::parallel_for(u32 count, u32 batch_size, RangeInvoke invoke, const void* fn, Priority priority) noexcept
 {
     GE_ASSERT(is_initialized(), "jobs::parallel_for() before jobs::initialize()");
+    const FiberContext* const context = current_fiber_context();
     ParallelLoop loop{.invoke = invoke,
                       .fn = fn,
                       .count = count,
                       .batch_size = batch_size,
                       .batches = batch_count(count, batch_size),
+                      .memory_tag = context != nullptr ? context->memory_tag : kMemoryTagUnknown,
+                      .log_prefix = context != nullptr ? context->log.prefix : nullptr,
                       .helpers = {}};
     if (loop.batches > 1) {
         const u32 others = loop.batches - 1;
         const u32 helpers = others < g_scheduler.worker_count ? others : g_scheduler.worker_count;
         loop.helpers.add(helpers);
-        push_copies(JobSlot::make_decl({.entry = [](void* data) { static_cast<ParallelLoop*>(data)->run_batches(); },
-                                        .data = &loop,
-                                        .options = {.priority = priority}},
+        push_copies(JobSlot::make_decl({.entry = &ParallelLoop::help, .data = &loop, .options = {.priority = priority}},
                                        &loop.helpers),
                     helpers);
         wake(g_scheduler, helpers);

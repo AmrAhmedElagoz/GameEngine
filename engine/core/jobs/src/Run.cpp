@@ -380,6 +380,7 @@ void detail::small_fiber_main(void* user_data, void* message)
         worker.running = nullptr;
         worker.loop_fiber = nullptr;
         Handover handover{.fiber = &self};
+        set_current_fiber_context(worker.thread_context);
         message = os::switch_fiber(self.fiber, worker.thread_fiber, &handover);
     }
 }
@@ -397,6 +398,7 @@ void detail::large_fiber_main(void* user_data, void* message)
         Worker& worker = *current_worker();
         worker.running = worker.loop_fiber;
         Handover handover{.fiber = &self};
+        enter_context(worker, *worker.loop_fiber);
         message = os::switch_fiber(self.fiber, worker.loop_fiber->fiber, &handover);
     }
 }

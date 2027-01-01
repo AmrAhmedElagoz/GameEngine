@@ -1,6 +1,7 @@
 #pragma once
 
-// Who waits for a Counter (F6.5). See ge/jobs/Jobs.h; the code is in Wait.cpp.
+// Who waits for a Counter (F6.5) or a Mutex (F6.8). See ge/jobs/Jobs.h; the code is in
+// Wait.cpp.
 //
 // A Counter's one atomic word holds three things:
 //
@@ -14,6 +15,12 @@
 // not touch the counter again, not even to read it: whoever sees the 0, the lock's holder
 // too, may let a waiter return that destroys it.
 
+//
+// A Mutex's word has a bit for the lock itself, and the same two bits for its list. Whoever
+// holds the lock takes the next waiter off the list before giving the lock up, both with one
+// write, and never touches the mutex afterwards: the next owner may destroy it. So a list is
+// only ever changed while the mutex is locked.
+
 #include <atomic>
 
 #include "ge/base/Types.h"
@@ -24,12 +31,12 @@ namespace ge::jobs::detail {
 struct JobFiber;
 struct Worker;
 
-// One entry of a counter's list: a job's fiber, the main thread's own code, or a thread
+// One entry of a counter's or mutex's list: a job's fiber, the main thread's own code, or a thread
 // that is not the scheduler's. It lives in the JobFiber, in the Worker or on that thread's
 // stack, so there is no pool of them that could run out.
 struct Waiter {
     Waiter* next = nullptr;
-    // What to do when the counter is at 0. At most one is set; none means a thread that
+    // What to do when it can go on. At most one is set; none means a thread that
     // sleeps on ready.
     JobFiber* fiber = nullptr;      // queue it
     Worker* main_thread = nullptr;  // set ready; its loop returns to its own code
@@ -44,6 +51,18 @@ struct CounterAccess {
 
     [[nodiscard]] static std::atomic<u32>& state(Counter& counter) noexcept { return counter.m_state; }
     [[nodiscard]] static Waiter*& waiters(Counter& counter) noexcept { return counter.m_waiters; }
+};
+
+struct MutexAccess {
+    static constexpr u32 kLocked = Mutex::kLocked;
+    static constexpr u32 kListLocked = 2;  // somebody is reading or changing the list
+    static constexpr u32 kHasWaiters = 4;  // the list is not empty, or is about to be
+
+    [[nodiscard]] static std::atomic<u32>& state(Mutex& mutex) noexcept { return mutex.m_state; }
+    // The list is a ring: this is its last waiter, whose next is the first. So both ends are
+    // within reach with one pointer.
+    [[nodiscard]] static Waiter* last(Mutex& mutex) noexcept { return static_cast<Waiter*>(mutex.m_waiters); }
+    static void set_last(Mutex& mutex, Waiter* waiter) noexcept { mutex.m_waiters = waiter; }
 };
 
 // Takes the waiters off a counter and lets them go on. Only for the done() that has just

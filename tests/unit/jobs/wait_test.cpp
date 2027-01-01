@@ -15,8 +15,6 @@
 
 #include "Scheduler.h"
 #include "ge/base/Compiler.h"
-#include "ge/base/Log.h"
-#include "ge/base/MemoryTag.h"
 #include "ge/jobs/Jobs.h"
 #include "ge/os/Bootstrap.h"
 #include "ge/os/Thread.h"
@@ -1033,25 +1031,6 @@ void wait_test_own_counter(bool on_main)
     ge::jobs::wait(counter);
 }
 
-void wait_test_open_scope(bool tag)
-{
-    const WaitTestJobs jobs({.workers = 1});
-    Counter counter;
-    ge::jobs::run(
-        [tag] {
-            Counter none;
-            if (tag) {
-                const ge::MemoryTagScope scope(ge::MemoryTag::jobs);
-                ge::jobs::wait(none);
-            } else {
-                const ge::LogPrefixScope scope("job");
-                ge::jobs::wait(none);
-            }
-        },
-        &counter);
-    wait_test_until([&] { return counter.value() == 0; });
-}
-
 void wait_test_too_high()
 {
     Counter counter;
@@ -1081,8 +1060,6 @@ TEST_CASE("wait: misuse is asserted")
 {
     GE_EXPECT_DEATH(wait_test_own_counter(false), "waits for the counter that counts itself");
     GE_EXPECT_DEATH(wait_test_own_counter(true), "waits for the counter that counts itself");
-    GE_EXPECT_DEATH(wait_test_open_scope(true), "with a MemoryTagScope or LogPrefixScope open");
-    GE_EXPECT_DEATH(wait_test_open_scope(false), "with a MemoryTagScope or LogPrefixScope open");
     GE_EXPECT_DEATH(wait_test_too_high(), "counts at most 1073741823");
     GE_EXPECT_DEATH(wait_test_destroy_waited_for(), "destroyed while somebody waited");
 }

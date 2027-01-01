@@ -21,10 +21,10 @@
 // another thread. With a null context (threads the engine did not create, code
 // before main()) the tag is unknown and a scope does nothing.
 //
-// Counting. Counters (bytes, blocks) live in counter slots, one per context:
-// on_thread_start() gives the thread's own context one, and the job system gives
-// one to each fiber's context it creates (attach_memory_counters). A slot has one
-// writer at a time, the thread running its context, so counting is a load and a
+// Counting. Counters (bytes, blocks) live in counter slots, one per engine thread:
+// on_thread_start() gives the thread's own context one (attach_memory_counters), and the
+// job system points the context of every fiber at the slot of the thread it runs on, on
+// every switch. So a slot has one writer, its thread, and counting is a load and a
 // store with no shared atomic. Without a slot (a null context, or all slots taken)
 // an allocation counts into one shared atomic bucket: correct, slower. A slot's
 // counts are added into the bucket when it is detached (thread exit). Reading adds
@@ -131,19 +131,18 @@ private:
 // GE_MEMORY_TAG_SCOPE(ge::MemoryTag::jobs): a MemoryTagScope until the end of the block.
 #define GE_MEMORY_TAG_SCOPE(tag) const ::ge::MemoryTagScope GE_MEMORY_TAG_CONCAT_(ge_memory_tag_scope_, __LINE__)(tag)
 
-// --- Counter slots (for the thread hooks and the job system) ------------------------
+// --- Counter slots (for the thread hooks) ---------------------------------------------
 
 inline constexpr usize kMaxMemoryCounterSlots = 512;
 
 // Gives context a counter slot. Call before the context runs any code; on_thread_start()
-// does it for a thread's own context, the job system for each fiber's context it
-// creates. Returns false when every slot is taken: the context then counts into the
-// shared bucket. The context must not have a slot already.
+// does it for a thread's own context. Returns false when every slot is taken: the context
+// then counts into the shared bucket. The context must not have a slot already.
 GE_BASE_API bool attach_memory_counters(FiberContext& context) noexcept;
 
 // Adds the slot's counts into the shared bucket and frees the slot. Call when no
-// thread runs the context any more: on_thread_exit() for a thread's own context,
-// the job system before it destroys a fiber's. No effect on a context without a slot.
+// thread runs the context any more: on_thread_exit() does. No effect on a context without
+// a slot.
 GE_BASE_API void detach_memory_counters(FiberContext& context) noexcept;
 
 // --- Reading the totals ---------------------------------------------------------------

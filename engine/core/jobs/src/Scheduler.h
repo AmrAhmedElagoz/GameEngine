@@ -3,12 +3,12 @@
 // The job scheduler's state (F6). See ge/jobs/Jobs.h.
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
-// queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6), and
-// main-thread jobs (F6.7).
+// queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6),
+// main-thread jobs (F6.7), a context per fiber, and Mutex (F6.8).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
-//   Wait.cpp       counters, wait(), switching between fibers, parallel_for()
+//   Wait.cpp       counters, wait(), switching between fibers, Mutex, parallel_for()
 //
 // Which fiber runs what. Every thread that runs jobs is in run_worker(), on a small
 // fiber, and small jobs run on that same stack. When one of them waits, its fiber keeps
@@ -54,6 +54,11 @@ struct alignas(GE_FALSE_SHARING_SIZE) Worker : NonMovable {
     os::Thread thread;       // empty for the main thread
     FiberCache small_fibers;
     FiberCache large_fibers;
+    // The thread's own context, for its own stack, and what of it every fiber gets that runs
+    // on this thread.
+    FiberContext* thread_context = nullptr;
+    ge::detail::MemoryCounters* memory_counters = nullptr;
+    ge::detail::FrameArenaHot* frame_arena = nullptr;
     u32 index = 0;
     bool takes_background_first = false;  // on an efficiency core: normal and low priority first
     u8 search_order = 0;
@@ -150,10 +155,18 @@ void run_loop_on_main() noexcept;
 // injection queue has one.
 [[nodiscard]] bool may_have_jobs(const Scheduler& scheduler, u32 priority, u32 except) noexcept;
 
+// A job's own part of the context. Scopes put back what they found, so a fiber has none
+// of it left when a job ends, and there is nothing to reset.
+[[nodiscard]] inline bool is_clean(const FiberContext& context) noexcept
+{
+    return context.memory_tag == kMemoryTagUnknown && context.log.prefix == nullptr;
+}
+
 // looks_next: as in wake_waiters().
 inline void call_and_finish(const JobSlot& job, bool looks_next)
 {
     job.call();
+    GE_ASSERT(is_clean(*current_fiber_context()), "a job ended with a MemoryTagScope or LogPrefixScope open");
     if (Counter* const counter = job.counter(); counter != nullptr) {
         finish(*counter, 1, looks_next);
     }
@@ -165,9 +178,21 @@ inline void call_and_finish(const JobSlot& job, bool looks_next)
 // it is off its stack. Passed as os::switch_fiber()'s message.
 struct Handover {
     JobFiber* fiber = nullptr;     // the one that switched away; null: nothing to do
-    Counter* counter = nullptr;    // park it there; null: put it back into its pool
+    Counter* counter = nullptr;    // park it there, or
+    Mutex* mutex = nullptr;        // there; neither: put it back into its pool
+    bool first = false;            // on the mutex's list: before all others
     const JobSlot* job = nullptr;  // for a large fiber: the job to run
 };
+
+// Makes to's context the current one of this thread, just before the switch to it.
+GE_FORCEINLINE void enter_context(Worker& worker, JobFiber& to) noexcept
+{
+    FiberContext& context = to.context;
+    context.memory_counters = worker.memory_counters;
+    context.frame_arena = worker.frame_arena;
+    context.job_worker = &worker;
+    set_current_fiber_context(&context);
+}
 
 // Every switch from job fibers and to them. Returns when from is resumed, for a job on any
 // thread: worker is out of date then.

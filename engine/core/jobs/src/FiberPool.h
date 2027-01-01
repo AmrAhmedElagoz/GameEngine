@@ -34,6 +34,7 @@
 #include "Waiter.h"
 #include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Result.h"
 #include "ge/base/Types.h"
@@ -52,6 +53,10 @@ inline constexpr usize kInlineStack = 16 * usize{1024};
 // Aligned to 128 bytes because neighbors run on different threads.
 struct alignas(GE_FALSE_SHARING_SIZE) JobFiber : NonMovable {
     os::Fiber fiber;
+    // For the code on this fiber (F6.8): a job's own memory tag and log prefix, and the order
+    // of its messages. What belongs to the thread is set on every switch (enter_context() in
+    // Scheduler.h).
+    FiberContext context;
     // The next free fiber's number while this one is free. Atomic because a slow
     // thread may still read it after another one took the fiber (FiberPool::take_shared).
     std::atomic<u32> next_free{0};

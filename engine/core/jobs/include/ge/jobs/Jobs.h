@@ -3,8 +3,8 @@
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
 // worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
-// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7). Mutex and
-// high_water_marks() are declared only, and using them fails to link. The example,
+// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7), Mutex (F6.8).
+// high_water_marks() is declared only, and using it fails to link. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
@@ -27,8 +27,9 @@
 //     (below). The full list is in jobs/KT.md, Gotchas. Code on the main thread is the
 //     exception: it stays on the main thread (initialize() makes it a fiber that only
 //     the main thread resumes).
-//   - Until F6.8, a job must not wait with a MemoryTagScope or LogPrefixScope open: it
-//     would stay behind on the old thread. Debug and Development assert it on workers.
+//   - Every job has its own memory tag and log prefix, and starts with none, not with those
+//     of the code that queued it. A MemoryTagScope or LogPrefixScope may stay open across
+//     wait(): it goes with the job. Only the batches of parallel_for() have the caller's.
 //   - Nothing here allocates after initialize() or fails: jobs and fibers come from fixed
 //     pools sized by JobsDesc, and a parked fiber is its own wait-list entry. Running out
 //     of either is a fatal error with a message saying which, never a hang and never a
@@ -46,6 +47,7 @@
 
 #include "ge/base/Assert.h"
 #include "ge/base/Compiler.h"
+#include "ge/base/FiberContext.h"
 #include "ge/base/NonCopyable.h"
 #include "ge/base/Result.h"
 #include "ge/base/Span.h"
@@ -147,6 +149,7 @@ struct JobDecl {
 
 namespace detail {
 struct CounterAccess;
+struct MutexAccess;
 struct Waiter;
 }  // namespace detail
 
@@ -277,18 +280,85 @@ GE_JOBS_API void run_main_jobs() noexcept;
 
 // A lock that may be held across wait(): a job that finds it taken spins briefly,
 // then parks its fiber instead of blocking the worker. Not recursive; the job that
-// locks unlocks, possibly on another thread. Outside jobs, use os::Mutex.
+// locks unlocks, possibly on another thread. For data that only threads outside the job
+// system share, use os::Mutex; code there may lock this one, too, and then waits as in
+// wait().
+//
+// Not fair: whoever comes first after an unlock() gets the lock, not who waited longest. A
+// waiter would hold it while it is still in a queue, and everybody else would wait for that.
+// Each job that parks here keeps its fiber, as in wait() (JobsDesc::small_fibers).
+//
+// A job must not wait for a job that needs a lock it holds. If that one runs inline in
+// wait(), Debug and Development assert it; else both wait for ever.
 class Mutex : NonMovable {
 public:
     constexpr Mutex() noexcept = default;
+    ~Mutex()
+    {
+        GE_ASSERT(m_state.load(std::memory_order_relaxed) == 0, "a jobs::Mutex was destroyed while it was locked");
+    }
 
-    GE_JOBS_API void lock() noexcept;
-    [[nodiscard]] GE_JOBS_API bool try_lock() noexcept;
-    GE_JOBS_API void unlock() noexcept;
+    void lock() noexcept
+    {
+        u32 unlocked = 0;
+        if (!m_state.compare_exchange_strong(unlocked, kLocked, std::memory_order_acquire, std::memory_order_relaxed))
+            [[unlikely]] {
+            lock_slow();
+        }
+        set_owner();
+    }
+
+    [[nodiscard]] bool try_lock() noexcept
+    {
+        u32 seen = m_state.load(std::memory_order_relaxed);
+        while ((seen & kLocked) == 0) {
+            if (m_state.compare_exchange_weak(seen, seen | kLocked, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) {
+                set_owner();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void unlock() noexcept
+    {
+        clear_owner();
+        u32 locked = kLocked;
+        if (!m_state.compare_exchange_strong(locked, 0, std::memory_order_release, std::memory_order_relaxed))
+            [[unlikely]] {
+            unlock_slow();
+        }
+    }
 
 private:
-    std::atomic<u32> m_state{0};  // unlocked, locked, locked with waiters
+    friend struct detail::MutexAccess;
+
+    static constexpr u32 kLocked = 1;
+
+    GE_JOBS_API void lock_slow() noexcept;
+    GE_JOBS_API void unlock_slow() noexcept;
+
+#if GE_ENABLE_ASSERTS
+    // Who holds the lock: every fiber and every engine thread has its own context.
+    void set_owner() noexcept { m_owner.store(current_fiber_context(), std::memory_order_relaxed); }
+    void clear_owner() noexcept
+    {
+        GE_ASSERT((m_state.load(std::memory_order_relaxed) & kLocked) != 0, "jobs::Mutex::unlock() without a lock()");
+        GE_ASSERT(m_owner.load(std::memory_order_relaxed) == current_fiber_context(),
+                  "a jobs::Mutex was unlocked by another job than the one that locked it");
+        m_owner.store(nullptr, std::memory_order_relaxed);
+    }
+#else
+    void set_owner() noexcept {}
+    void clear_owner() noexcept {}
+#endif
+
+    std::atomic<u32> m_state{0};  // MutexAccess in src/Waiter.h
     void* m_waiters = nullptr;
+#if GE_ENABLE_ASSERTS
+    std::atomic<const FiberContext*> m_owner{nullptr};
+#endif
 };
 
 class ScopedLock : NonMovable {

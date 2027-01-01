@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.7). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.8). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -93,13 +93,23 @@ void free_queues(Scheduler& scheduler) noexcept
     scheduler.slots = nullptr;
 }
 
+// On the worker's own thread, before it runs fibers.
+void adopt_context(Worker& worker) noexcept
+{
+    FiberContext& context = *current_fiber_context();
+    context.job_worker = &worker;
+    worker.thread_context = &context;
+    worker.memory_counters = context.memory_counters;
+    worker.frame_arena = context.frame_arena;
+}
+
 void worker_main(void* user_data)
 {
     Worker& worker = *static_cast<Worker*>(user_data);
     if (!worker.thread_fiber.adopt_thread()) {
         ge::detail::fatal_error("Fatal: a job worker's thread could not become a fiber");
     }
-    current_fiber_context()->job_worker = &worker;
+    adopt_context(worker);
     detail::Handover nothing;
     detail::switch_to(worker, worker.thread_fiber, g_scheduler.small_fibers.take(worker.small_fibers), nothing);
     worker.thread_fiber.destroy();
@@ -242,7 +252,7 @@ Result<void> initialize(const JobsDesc& desc) noexcept
     // The OS gives this stack at least 1 MiB, so an inline job finds more than enough.
     main_thread.inline_limit = static_cast<const char*>(detail::stack_position()) - 128 * usize{1024};
     create_queues(scheduler, bit_ceil(desc.queue_capacity));
-    current_fiber_context()->job_worker = &scheduler.workers[0];
+    adopt_context(main_thread);
 
     Result<void> started = scheduler.workers[0].thread_fiber.adopt_thread();
     if (started) {
