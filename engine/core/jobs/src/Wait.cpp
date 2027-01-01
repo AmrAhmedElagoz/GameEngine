@@ -35,13 +35,17 @@ using detail::Scheduler;
 using detail::Waiter;
 using detail::Worker;
 
-// Lets one waiter go on. It may be gone before this returns. True if it is a fiber, which
-// now is in a queue and needs a thread.
+// Lets one waiter go on. It may be gone before this returns. True if it is a fiber that is
+// now in a queue and needs a thread, whichever.
 bool resume(Waiter& waiter) noexcept
 {
     if (JobFiber* const fiber = waiter.fiber; fiber != nullptr) {
         // With the priority of the job that waited.
         const JobSlot slot = JobSlot::make_resume(*fiber, fiber->job->priority());
+        if (fiber->on_main) {
+            detail::push_on_main(slot);
+            return false;
+        }
         detail::push_copies(slot, 1);
         return true;
     }
@@ -234,8 +238,7 @@ void detail::finish_switch(void* message) noexcept
     if (handover.counter != nullptr) {
         // Only a thread's loop is switched to like this, so it looks for a job next.
         if (!add_waiter(*handover.counter, fiber.waiter, true)) {
-            static_cast<void>(resume(fiber.waiter));
-            wake_for_fibers(1, true);
+            wake_for_fibers(resume(fiber.waiter) ? 1 : 0, true);
         }
         return;
     }

@@ -10,6 +10,7 @@
 #include <immintrin.h>
 
 #include "Scheduler.h"
+#include "ge/base/Bits.h"
 #include "ge/jobs/Jobs.h"
 #include "ge/os/Bootstrap.h"
 #include "ge/os/Thread.h"
@@ -97,8 +98,10 @@ u64 idle_test_sleeping()
 TEST_CASE("idle: new jobs go to as many spinning threads as there are jobs, the lowest-numbered first")
 {
     // All at once. One by one, a thread that empties the queue just as the next job comes may
-    // call one more.
+    // call one more. A thread's bit is also visible just before its last look at the queues:
+    // if the jobs come then, it finds them by itself, and that round says nothing.
     const IdleTestJobs jobs({.workers = 4}, kIdleTestForever);
+    u32 undisturbed = 0;
     for (u32 round = 0; round < 200; ++round) {
         idle_test_until([] { return idle_test_spinning() == 0b11110; });
         IdleTestGate gate;
@@ -107,13 +110,16 @@ TEST_CASE("idle: new jobs go to as many spinning threads as there are jobs, the 
             .entry = [](void* data) { static_cast<IdleTestGate*>(data)->pass(); }, .data = &gate, .options = {}};
         const ge::jobs::JobDecl both[] = {decl, decl};
         ge::jobs::run(both, &counter);
-        CHECK(idle_test_spinning() == 0b11000);  // the others have not been disturbed
-        idle_test_until([&] { return gate.threads == 0b00110; });
-        CHECK(idle_test_spinning() == 0b11000);
+        const u64 left = idle_test_spinning();
+        idle_test_until([&] { return ge::popcount(gate.threads.load()) == 2; });
+        if (left == 0b11000 && gate.threads == 0b00110 && idle_test_spinning() == 0b11000) {
+            ++undisturbed;
+        }
         CHECK(idle_test_sleeping() == 0);
         gate.open = true;
         idle_test_until([&] { return counter.value() == 0; });
     }
+    CHECK(undisturbed > 100);
 }
 
 TEST_CASE("idle: a spinning thread is chosen before a sleeping one")

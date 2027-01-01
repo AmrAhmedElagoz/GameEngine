@@ -3,8 +3,8 @@
 // The job system (F6). The API is reviewed (F6.1); jobs/KT.md has the questions and
 // answers. IMPLEMENTED SO FAR: initialize(), shutdown(), is_initialized() and
 // worker_count() (F6.2, F6.3, F6.6), run() (F6.4), Counter, wait(), run_and_wait() and
-// parallel_for() (F6.5). Main-thread jobs, Mutex and high_water_marks() are declared only,
-// and using them fails to link or stops the program with a message. The example,
+// parallel_for() (F6.5), run_on_main() and run_main_jobs() (F6.7). Mutex and
+// high_water_marks() are declared only, and using them fails to link. The example,
 // tests/build/api_draft/jobs_example.cpp, is compiled in every build but not linked yet.
 //
 // A job is a function and a pointer (or a small lambda) that some worker thread runs
@@ -110,8 +110,8 @@ GE_JOBS_API Result<void> initialize(const JobsDesc& desc = {}) noexcept;
 
 // On the main thread, outside any job, after every Counter has reached 0. Waits until no
 // I/O callback is running (one may still be inside done(), F6.10), runs the jobs still
-// queued, joins the workers, logs the high-water marks and frees the stacks; asserts
-// that MemoryTag::jobs holds no bytes afterwards (F6.13).
+// queued, main-thread jobs too, joins the workers, logs the high-water marks and frees the
+// stacks; asserts that MemoryTag::jobs holds no bytes afterwards (F6.13).
 GE_JOBS_API void shutdown() noexcept;
 
 [[nodiscard]] GE_JOBS_API bool is_initialized() noexcept;
@@ -206,11 +206,11 @@ void run(const Fn& fn, Counter* counter = nullptr, const JobOptions& options = {
 // Until counter is at 0. First runs the counter's jobs that this thread queued last and
 // nobody has started, on the caller's own stack: that is cheaper than a switch, and a
 // recursion of jobs that wait needs few fibers. If others still run, then in a job, and on
-// the main thread, the fiber parks and the thread runs other jobs; the main thread's code
-// always resumes on the main thread, a job's on any thread, with its job's priority. The
-// main thread takes no low-priority jobs meanwhile, except the counter's own: a long one
-// would hold up the frame. On any other engine thread (the I/O thread) the thread sleeps
-// on a futex.
+// the main thread, the fiber parks and the thread runs other jobs. The main thread's code
+// and main-thread jobs always resume on the main thread; other jobs on any thread, with
+// their priority. The main thread takes no low-priority jobs meanwhile, except the
+// counter's own: a long one would hold up the frame. On any other engine thread (the I/O
+// thread) the thread sleeps on a futex.
 //
 // A job must not wait for the counter that counts itself. To wait for part of a group, give
 // that part its own Counter: with only 0 to wait for, exactly one done() is the last, and no
@@ -254,15 +254,23 @@ void parallel_for(u32 count, u32 batch_size, const Fn& fn, Priority priority = P
 // --- Main-thread jobs (F6.7) --------------------------------------------------------------
 
 // Queues a job that runs on the main thread, never migrating: SDL, windows, the
-// render device. It runs when the main thread waits, or at the next run_main_jobs().
+// render device. It runs when the main thread waits, or at the next run_main_jobs(), before
+// all other jobs, in the order in which they were queued; JobOptions::priority has no effect.
+//
+// It may wait like any job, and then goes on on the main thread, at one of the same two
+// points. Others can start meanwhile. Keep them short: each one holds up the frame.
+// Nothing runs them while the main thread's own code is busy or blocked, so that code must
+// not wait for one in any other way than with jobs::wait().
 GE_JOBS_API void run_on_main(const JobDecl& job, Counter* counter = nullptr) noexcept;
 
 template <class Fn>
     requires std::is_invocable_v<const Fn&>
 void run_on_main(const Fn& fn, Counter* counter = nullptr) noexcept;
 
-// On the main thread: runs the main-thread jobs queued so far. The frame loop calls
-// it once per frame, so they run even in a frame that never waits.
+// On the main thread, outside any job: runs the main-thread jobs queued so far, and goes on
+// with those that waited and no longer have to. The frame loop calls it once per frame, so
+// they run even in a frame that never waits. It does not wait for a job that waits; to be
+// sure that one has ended, give it a Counter and wait for that.
 GE_JOBS_API void run_main_jobs() noexcept;
 
 // --- Fiber-safe lock (F6.8) ---------------------------------------------------------------

@@ -1,4 +1,4 @@
-// Starting and stopping the job system (F6.2 to F6.6). See ge/jobs/Jobs.h.
+// Starting and stopping the job system (F6.2 to F6.7). See ge/jobs/Jobs.h.
 
 #include "Scheduler.h"
 
@@ -60,10 +60,10 @@ void free_workers(Worker* workers, u32 count) noexcept
     WorkerHeap{}.deallocate(workers, count * sizeof(Worker));
 }
 
-// One block for the deques of all threads and the injection queues.
+// One block for the deques of all threads, the injection queues and the main-thread jobs.
 usize slots_bytes(u32 threads, u32 capacity) noexcept
 {
-    return usize{threads + 1} * kPriorities * capacity * sizeof(JobSlot);
+    return (usize{threads + 1} * kPriorities + 1) * capacity * sizeof(JobSlot);
 }
 
 void create_queues(Scheduler& scheduler, u32 capacity) noexcept
@@ -84,6 +84,7 @@ void create_queues(Scheduler& scheduler, u32 capacity) noexcept
         queue.init(reinterpret_cast<JobSlot*>(next), capacity);
         next += usize{capacity} * JobDeque::kWords;
     }
+    scheduler.main_jobs.init(reinterpret_cast<JobSlot*>(next), capacity);
 }
 
 void free_queues(Scheduler& scheduler) noexcept
@@ -141,7 +142,7 @@ Result<void> start_worker(Worker& worker, const WorkerPlan& plan) noexcept
         {.entry = &worker_main, .user_data = &worker, .name = name, .affinity = plan.affinity_of(worker.index)});
 }
 
-// Undoes initialize(), also when only some of the threads have started.
+// Also when only some of the threads have started.
 void stop_workers(Scheduler& scheduler) noexcept
 {
     scheduler.stopping.store(true, std::memory_order_seq_cst);
@@ -155,6 +156,11 @@ void stop_workers(Scheduler& scheduler) noexcept
     for (u32 i = 1; i <= scheduler.worker_count; ++i) {
         scheduler.workers[i].thread.join();
     }
+}
+
+// Undoes the rest of initialize(), once the workers have ended.
+void free_scheduler(Scheduler& scheduler) noexcept
+{
     for (u32 i = 0; i <= scheduler.worker_count; ++i) {
         scheduler.small_fibers.flush(scheduler.workers[i].small_fibers);
         scheduler.large_fibers.flush(scheduler.workers[i].large_fibers);
@@ -249,6 +255,7 @@ Result<void> initialize(const JobsDesc& desc) noexcept
         GE_LOG(jobs, error, "cannot start {} job workers and their fibers (OS error {})", plan.worker_count,
                started.error().os_code);
         stop_workers(scheduler);
+        free_scheduler(scheduler);
         return started;
     }
     scheduler.initialized.store(true, std::memory_order_release);
@@ -264,6 +271,12 @@ void shutdown() noexcept
     GE_ASSERT(os::this_thread::id() == g_scheduler.main_thread_id,
               "jobs::shutdown() must run on the thread that called jobs::initialize()");
     stop_workers(g_scheduler);
+    // The main-thread jobs that are left, also those that the workers' last jobs queued, and
+    // whatever these queue or let go on. Nobody else is there to run it, so this takes low
+    // priority, too. The loop returns once it finds nothing, because stopping is set.
+    g_scheduler.workers[0].search_count = detail::kPriorities;
+    detail::run_loop_on_main();
+    free_scheduler(g_scheduler);
     g_scheduler.initialized.store(false, std::memory_order_release);  // the last jobs may still call run()
 }
 

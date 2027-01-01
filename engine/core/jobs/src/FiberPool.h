@@ -56,6 +56,9 @@ struct alignas(GE_FALSE_SHARING_SIZE) JobFiber : NonMovable {
     // thread may still read it after another one took the fiber (FiberPool::take_shared).
     std::atomic<u32> next_free{0};
     JobStack stack = JobStack::small;  // which pool it goes back to
+    // A main-thread job runs on it, perhaps below an inline one: only the main thread may go
+    // on with it (F6.7).
+    bool on_main = false;
 
     // For wait() (F6.5).
     const void* inline_limit = nullptr;  // no job runs inline with the stack below this

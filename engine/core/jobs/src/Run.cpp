@@ -1,5 +1,5 @@
-// Queuing, finding and running jobs (F6.4), and threads without jobs (F6.6). See
-// ge/jobs/Jobs.h.
+// Queuing, finding and running jobs (F6.4), threads without jobs (F6.6), and main-thread
+// jobs (F6.7). See ge/jobs/Jobs.h.
 //
 // Nothing here may lose a job or a wake. The rule is the same everywhere: a thread first
 // writes its own side and then reads the other's, both seq_cst, so of two threads that
@@ -16,6 +16,8 @@
 //   the main thread, waiting: sets its bit in sleeping, then looks at Waiter::ready, which
 //                  the last done() sets before it looks at sleeping. While it spins, it
 //                  watches ready itself
+//   run_on_main(): adds the job, then looks at the main thread's bits in spinning and
+//                  sleeping; the main thread looks at main_jobs after it has set them
 //
 // For n new jobs, run() claims n idle threads, each by clearing its bit, so no two jobs
 // count on the same one. A claimed thread looks at all queues before it is idle again.
@@ -56,6 +58,18 @@ using detail::Worker;
         "queue fewer jobs at once (a parallel_for queues one per worker, however many batches it has).",
         worker != nullptr ? "queue of this thread" : "injection queue", g_scheduler.queue_capacity,
         names[static_cast<u32>(priority)]);
+    *written.out = '\0';
+    ge::detail::fatal_error(text);
+}
+
+[[noreturn]] GE_COLD GE_NOINLINE void main_queue_full() noexcept
+{
+    char text[320];
+    const auto written = fmt::format_to_n(
+        text, sizeof(text) - 1,
+        "Fatal: the job system's queue of main-thread jobs is full: it holds {} jobs. Call jobs::run_main_jobs() every "
+        "frame, or raise JobsDesc::queue_capacity.",
+        g_scheduler.queue_capacity);
     *written.out = '\0';
     ge::detail::fatal_error(text);
 }
@@ -131,6 +145,9 @@ bool steal(Scheduler& scheduler, const Worker& worker, u32 priority, JobSlot& jo
 // with many jobs of its own must not keep the I/O thread's waiting.
 bool find_job(Scheduler& scheduler, Worker& worker, JobSlot& job) noexcept
 {
+    if (worker.index == 0 && scheduler.main_jobs.pop(job)) {
+        return true;
+    }
     const u8* const order = detail::kSearchOrder[worker.search_order];
     for (u32 i = 0; i < worker.search_count; ++i) {
         const u8 priority = order[i];
@@ -142,9 +159,16 @@ bool find_job(Scheduler& scheduler, Worker& worker, JobSlot& job) noexcept
     return false;
 }
 
-// Goes on with a fiber, or runs a job on a large stack. self is the loop's fiber.
-GE_NOINLINE void switch_for(Scheduler& scheduler, Worker& worker, JobFiber& self, const JobSlot& job) noexcept
+// Everything but a plain job: goes on with a fiber, or runs a job on a large stack, or a
+// main-thread job. self is the loop's fiber.
+GE_NOINLINE void run_special(Scheduler& scheduler, Worker& worker, JobFiber& self, const JobSlot& job) noexcept
 {
+    if (job.is_on_main() && !job.needs_large_stack()) {
+        self.on_main = true;
+        detail::call_and_finish(job, true);
+        self.on_main = false;
+        return;
+    }
     Handover handover;
     JobFiber* to = job.resumes();
     if (to == nullptr) {
@@ -161,6 +185,9 @@ GE_NOINLINE void switch_for(Scheduler& scheduler, Worker& worker, JobFiber& self
 // True if another thread may have a job for this one.
 bool may_find_job(const Scheduler& scheduler, const Worker& worker) noexcept
 {
+    if (worker.index == 0 && !scheduler.main_jobs.empty()) {
+        return true;
+    }
     const u8* const order = detail::kSearchOrder[worker.search_order];
     for (u32 i = 0; i < worker.search_count; ++i) {
         if (detail::may_have_jobs(scheduler, order[i], worker.index)) {
@@ -241,7 +268,7 @@ bool idle(Scheduler& scheduler, Worker& worker) noexcept
 
 // The thread's loop, on the fiber self: runs jobs, and waits while there are none. On a
 // worker, returns after shutdown() set stopping, once no queue has a job left; on the main
-// thread, once its own code can go on.
+// thread, once its own code can go on, which in run_main_jobs() is after main_jobs_left jobs.
 void run_worker(JobFiber& self) noexcept
 {
     Scheduler& scheduler = g_scheduler;
@@ -251,17 +278,28 @@ void run_worker(JobFiber& self) noexcept
         // Again after every job: it may have waited, and gone on on another thread.
         Worker& worker = *current_worker();
         if (worker.waiter.ready.load(std::memory_order_acquire) != 0) {
-            return;
-        }
-        if (find_job(scheduler, worker, job)) {
+            if (worker.main_jobs_left == 0 || !scheduler.main_jobs.pop(job)) {
+                return;
+            }
+            --worker.main_jobs_left;
+            run_special(scheduler, worker, self, job);
+        } else if (find_job(scheduler, worker, job)) {
             if (job.is_plain()) [[likely]] {
                 detail::call_and_finish(job, true);
             } else {
-                switch_for(scheduler, worker, self, job);
+                run_special(scheduler, worker, self, job);
             }
         } else if (!idle(scheduler, worker)) {
             return;
         }
+    }
+}
+
+// Has the main thread look for jobs if it waits and has none.
+void wake_main_thread(Scheduler& scheduler) noexcept
+{
+    if (!scheduler.spinning.clear(0)) {
+        detail::wake_if_asleep(scheduler, scheduler.workers[0]);
     }
 }
 
@@ -312,9 +350,16 @@ void detail::wake(Scheduler& scheduler, u32 count) noexcept
             return;
         }
     }
-    if (!scheduler.spinning.clear(0)) {
-        wake_if_asleep(scheduler, scheduler.workers[0]);
+    wake_main_thread(scheduler);
+}
+
+void detail::push_on_main(const JobSlot& job) noexcept
+{
+    Scheduler& scheduler = g_scheduler;
+    if (!scheduler.main_jobs.push(1, [&](u32) { return job; })) [[unlikely]] {
+        main_queue_full();
     }
+    wake_main_thread(scheduler);
 }
 
 void detail::push_copies(const JobSlot& job, u32 count) noexcept
@@ -346,7 +391,9 @@ void detail::large_fiber_main(void* user_data, void* message)
         // A copy: when the job waits, the loop goes on and reuses its own.
         const JobSlot job = *static_cast<const Handover*>(message)->job;
         self.job = &job;
+        self.on_main = job.is_on_main();
         call_and_finish(job, true);
+        self.on_main = false;
         Worker& worker = *current_worker();
         worker.running = worker.loop_fiber;
         Handover handover{.fiber = &self};
@@ -392,20 +439,66 @@ void detail::run_inline(InlineInvoke invoke, const InlineCapture& capture, const
                         bool on_main) noexcept
 {
     GE_ASSERT(is_initialized(), "jobs::run() before jobs::initialize()");
-    if (on_main) {
-        ge::detail::fatal_error("Fatal: jobs::run_on_main() is not implemented yet (F6.7)");
-    }
     if (counter != nullptr) {
         counter->add();
     }
-    push(g_scheduler, current_worker(), options.priority, 1, [&](u32) {
+    const auto make_slot = [&](u32) {
         JobSlot job;
         std::memcpy(job.capture, capture.bytes, sizeof(job.capture));
         job.function = reinterpret_cast<std::uintptr_t>(invoke);
         job.tail = JobSlot::make_tail(counter, options);
         return job;
-    });
+    };
+    if (on_main) {
+        JobSlot job = make_slot(0);
+        job.tail |= JobSlot::kOnMain;
+        push_on_main(job);
+        return;
+    }
+    push(g_scheduler, current_worker(), options.priority, 1, make_slot);
     wake(g_scheduler, 1);
+}
+
+// --- Main-thread jobs ---------------------------------------------------------------------
+
+void run_on_main(const JobDecl& job, Counter* counter) noexcept
+{
+    GE_ASSERT(is_initialized(), "jobs::run_on_main() before jobs::initialize()");
+    GE_ASSERT(job.entry != nullptr, "JobDecl::entry is required");
+    if (counter != nullptr) {
+        counter->add();
+    }
+    JobSlot slot = JobSlot::make_decl(job, counter);
+    slot.tail |= JobSlot::kOnMain;
+    detail::push_on_main(slot);
+}
+
+void detail::run_loop_on_main() noexcept
+{
+    Scheduler& scheduler = g_scheduler;
+    Worker& main_thread = scheduler.workers[0];
+    Handover nothing;
+    switch_to(main_thread, main_thread.thread_fiber, scheduler.small_fibers.take(main_thread.small_fibers), nothing);
+}
+
+// On a job fiber, not on the main thread's own stack: a job that waits then parks, and does
+// not hold up the caller.
+void run_main_jobs() noexcept
+{
+    GE_ASSERT(is_initialized(), "jobs::run_main_jobs() before jobs::initialize()");
+    Worker& main_thread = g_scheduler.workers[0];
+    GE_ASSERT(current_worker() == &main_thread && main_thread.running == nullptr && main_thread.inline_job == nullptr,
+              "jobs::run_main_jobs() is for the main thread's own code, not for jobs or other threads");
+    // Those queued so far: one that queues itself again must not keep the frame here.
+    const u32 count = g_scheduler.main_jobs.size();
+    if (count == 0) {
+        return;
+    }
+    main_thread.main_jobs_left = count;
+    main_thread.waiter.ready.store(1, std::memory_order_relaxed);  // the loop takes no others
+    detail::run_loop_on_main();
+    main_thread.waiter.ready.store(0, std::memory_order_relaxed);
+    main_thread.main_jobs_left = 0;
 }
 
 }  // namespace ge::jobs

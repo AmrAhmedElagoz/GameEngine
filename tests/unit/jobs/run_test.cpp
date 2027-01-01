@@ -388,6 +388,26 @@ TEST_CASE("run: a job queued at the very moment the only worker becomes idle")
     CHECK(run_test_finished(counter));
 }
 
+TEST_CASE("run: a worker without jobs says so, and nobody looks into its queues in vain")
+{
+    const RunTestJobs jobs({.workers = 1}, kRunTestNoSpin);
+    const auto& scheduler = ge::jobs::detail::g_scheduler;
+    Counter counter;
+    // From a job, so that they are in the worker's own queues. Nobody else takes the low one.
+    ge::jobs::run(
+        [&counter] {
+            for (const Priority priority : {Priority::high, Priority::normal, Priority::low}) {
+                ge::jobs::run([] {}, &counter, {.priority = priority});
+            }
+        },
+        &counter);
+    REQUIRE(run_test_finished(counter));
+    REQUIRE(run_test_until([&] { return scheduler.sleeping.words[0].load() == 0b10; }));
+    for (const auto& has_jobs : scheduler.has_jobs) {
+        CHECK((has_jobs.words[0].load() & 0b10) == 0);
+    }
+}
+
 TEST_CASE("run: no worker sleeps while a job waits for one")
 {
     SUBCASE("from the main thread")

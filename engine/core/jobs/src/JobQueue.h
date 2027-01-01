@@ -8,7 +8,8 @@
 //                   other threads steal at the top, the oldest first. A Chase-Lev deque
 //                   of a fixed size, without a lock.
 //   InjectionQueue  jobs of one priority from threads that have no deque (the I/O
-//                   thread), first in, first out, behind a lock; also of a fixed size
+//                   thread), first in, first out, behind a lock; also of a fixed size.
+//                   Main-thread jobs (F6.7) have one, too
 //   ThreadMask      one bit per thread
 //
 // Every operation on JobDeque's top and bottom that another thread's decision depends on
@@ -48,8 +49,9 @@ struct alignas(GE_CACHE_LINE) JobSlot {
     static constexpr std::uintptr_t kLargeStack = 0b0100;
     static constexpr std::uintptr_t kIsDecl = 0b1000;
     static constexpr std::uintptr_t kIsResume = 0b1'0000;  // not a job: a waiting one that can go on
+    static constexpr std::uintptr_t kOnMain = 0b10'0000;   // from run_on_main()
     static constexpr std::uintptr_t kLowBits = alignof(Counter) - 1;
-    static_assert(alignof(Counter) >= 64 && (kPriorityMask | kLargeStack | kIsDecl | kIsResume) <= kLowBits);
+    static_assert(alignof(Counter) >= 64 && (kPriorityMask | kLargeStack | kIsDecl | kIsResume | kOnMain) <= kLowBits);
 
     [[nodiscard]] static std::uintptr_t make_tail(Counter* counter, const JobOptions& options) noexcept
     {
@@ -80,8 +82,9 @@ struct alignas(GE_CACHE_LINE) JobSlot {
     [[nodiscard]] Counter* counter() const noexcept { return counter_of(tail); }
     [[nodiscard]] bool needs_large_stack() const noexcept { return (tail & kLargeStack) != 0; }
     [[nodiscard]] Priority priority() const noexcept { return static_cast<Priority>(tail & kPriorityMask); }
-    // A job for the loop's own stack: the usual kind.
-    [[nodiscard]] bool is_plain() const noexcept { return (tail & (kLargeStack | kIsResume)) == 0; }
+    [[nodiscard]] bool is_on_main() const noexcept { return (tail & kOnMain) != 0; }
+    // A job for the loop's own stack that any thread may run: the usual kind.
+    [[nodiscard]] bool is_plain() const noexcept { return (tail & (kLargeStack | kIsResume | kOnMain)) == 0; }
     // The fiber to go on with, or null if this is a job.
     [[nodiscard]] JobFiber* resumes() const noexcept
     {
@@ -304,7 +307,9 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool empty() const noexcept { return m_size.load(std::memory_order_seq_cst) == 0; }
+    // Snapshots.
+    [[nodiscard]] u32 size() const noexcept { return m_size.load(std::memory_order_seq_cst); }
+    [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
     // The most jobs at once (R34). Always 0 in Shipping.
     [[nodiscard]] u32 peak() noexcept

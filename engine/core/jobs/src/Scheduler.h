@@ -3,7 +3,8 @@
 // The job scheduler's state (F6). See ge/jobs/Jobs.h.
 //
 // So far: the workers and the main thread (F6.2), the fibers they run on (F6.3), the
-// queues and the loop that runs jobs (F6.4), waiting (F6.5), and idle threads (F6.6).
+// queues and the loop that runs jobs (F6.4), waiting (F6.5), idle threads (F6.6), and
+// main-thread jobs (F6.7).
 //
 //   Scheduler.cpp  initialize() and shutdown()
 //   Run.cpp        run(), finding and running jobs, spinning, sleeping and waking
@@ -67,6 +68,8 @@ struct alignas(GE_FALSE_SHARING_SIZE) Worker : NonMovable {
     Waiter waiter;
     const void* inline_limit = nullptr;   // as JobFiber's, for the main thread's own stack
     const JobSlot* inline_job = nullptr;  // the job that wait() runs on that stack
+    // run_main_jobs(): how many jobs of main_jobs run_worker() still takes, though ready is set.
+    u32 main_jobs_left = 0;
 
     JobDeque deques[kPriorities];  // this thread's jobs, by priority
 
@@ -89,6 +92,9 @@ struct Scheduler {
     u32 mask_words = 0;  // how many of ThreadMask's words the threads need
 
     InjectionQueue injected[kPriorities];
+    // Main-thread jobs, and those among them that waited and can go on. Any thread adds, only
+    // the main thread takes, before all other jobs: nobody else can run these.
+    InjectionQueue main_jobs;
     // Which threads' deques may hold jobs of each priority. A set bit can be out of date:
     // whoever then finds the deque empty clears it. A clear bit never hides a job for
     // longer than another thread needs to put it back (steal_from() in Run.cpp).
@@ -129,9 +135,16 @@ void large_fiber_main(void* user_data, void* message);
 // anybody.
 void push_copies(const JobSlot& job, u32 count) noexcept;
 
+// Queues a main-thread job, or one that can go on, and has the main thread look for it if it
+// is idle.
+void push_on_main(const JobSlot& job) noexcept;
+
 // Has up to count idle threads look for jobs: those that spin first, then sleeping ones.
 void wake(Scheduler& scheduler, u32 count) noexcept;
 void wake_if_asleep(Scheduler& scheduler, Worker& worker) noexcept;
+
+// Runs the main thread's loop on a job fiber until it returns (run_worker() in Run.cpp).
+void run_loop_on_main() noexcept;
 
 // True if any thread but except may have a job of this priority in its queue, or the
 // injection queue has one.
