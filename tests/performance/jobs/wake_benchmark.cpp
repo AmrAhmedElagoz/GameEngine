@@ -40,18 +40,15 @@
 #include "ge/os/SystemInfo.h"
 #include "ge/os/Thread.h"
 
-#if defined(_WIN32)
-#    include <windows.h>
-
-#    include <intrin.h>  // __rdtsc: MSVC has it only here
-#else
-#    include <ctime>
-#endif
+#include "CpuTime.h"
 
 using ge::f64;
 using ge::u32;
 using ge::u64;
 using ge::usize;
+using ge::bench::busy_cpus;
+using ge::bench::cpu_time;
+using ge::bench::CpuTime;
 using ge::jobs::Counter;
 using ge::jobs::JobRange;
 
@@ -68,35 +65,6 @@ void spin_until(u64 deadline_ns) noexcept
     while (now_ns() < deadline_ns) {
         _mm_pause();
     }
-}
-
-// The CPU time that all threads of this process have used, and the time now, in the same unit.
-struct CpuTime {
-    u64 used = 0;
-    u64 now = 0;
-};
-
-// Windows: cycles. GetProcessTimes() charges a whole timer tick (15.6 ms) to whatever runs when it
-// ends. A frame here starts right after a tick, when a sleep ends, and is over before the next
-// one, so it read 0 %. The cycles are counted at each thread switch, at the rate of the TSC.
-CpuTime cpu_time() noexcept
-{
-#if defined(_WIN32)
-    ULONG64 cycles = 0;
-    QueryProcessCycleTime(GetCurrentProcess(), &cycles);
-    return {.used = cycles, .now = __rdtsc()};
-#else
-    timespec time = {};
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time);
-    return {.used = static_cast<u64>(time.tv_sec) * 1'000'000'000 + static_cast<u64>(time.tv_nsec), .now = now_ns()};
-#endif
-}
-
-// How many CPUs the process kept busy from `before` to now.
-f64 busy_cpus(const CpuTime& before) noexcept
-{
-    const CpuTime after = cpu_time();
-    return static_cast<f64>(after.used - before.used) / static_cast<f64>(after.now - before.now);
 }
 
 f64 median(std::vector<f64>& values)
@@ -222,7 +190,7 @@ void measure_idle(ge::bench::Session& session)
     ge::os::this_thread::sleep(session.pick(u64{20'000'000}, u64{1000}));  // until the workers sleep
     const CpuTime before_busy = cpu_time();
     spin_until(now_ns() + session.pick(u64{200'000'000}, u64{1000}));
-    const f64 one_busy = 100.0 * busy_cpus(before_busy);
+    const f64 one_busy = 100.0 * busy_cpus(before_busy, cpu_time());
 
     const CpuTime before = cpu_time();
     u64 due = now_ns();
@@ -246,7 +214,7 @@ void measure_idle(ge::bench::Session& session)
             ge::os::this_thread::sleep(due - now);
         }
     }
-    const f64 percent = 100.0 * busy_cpus(before) / cpus;
+    const f64 percent = 100.0 * busy_cpus(before, cpu_time()) / cpus;
     if (session.quick()) {
         return;
     }

@@ -68,6 +68,9 @@ ge_add_benchmark(jobs scaling SOURCES jobs/scaling_benchmark.cpp NIGHTLY)
 # F6.6, plan 2.1: starting a job on a sleeping worker, and the CPU use of an idle game.
 ge_add_benchmark(jobs wake SOURCES jobs/wake_benchmark.cpp NIGHTLY)
 
+# R35, plan 4 (frame rates): the same frame at 30 to 240 FPS and without a limit.
+ge_add_benchmark(jobs frame SOURCES jobs/frame_benchmark.cpp NIGHTLY)
+
 # F7.3, G6: the stress test, a program of its own and not a benchmark.
 add_subdirectory(jobs)
 
