@@ -59,6 +59,15 @@ ge_add_benchmark(os locks SOURCES os/lock_benchmark.cpp NIGHTLY)
 
 # --- jobs ---------------------------------------------------------------------------
 
+# F6, plan 2.1: what a job costs, all on one worker, so that instructions are counted per PR.
+ge_add_benchmark(jobs overhead SOURCES jobs/overhead_benchmark.cpp)
+
+# F6, plan 2.1: the speedup of parallel_for, against one thread and against bare threads.
+ge_add_benchmark(jobs scaling SOURCES jobs/scaling_benchmark.cpp NIGHTLY)
+
+# F6.6, plan 2.1: starting a job on a sleeping worker, and the CPU use of an idle game.
+ge_add_benchmark(jobs wake SOURCES jobs/wake_benchmark.cpp NIGHTLY)
+
 # F7.3, G6: the stress test, a program of its own and not a benchmark.
 add_subdirectory(jobs)
 
