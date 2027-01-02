@@ -591,22 +591,26 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
-      # The only real Windows the os benchmarks run on (Wine cannot pin a thread).
-      # F5.7, the lock benchmark: Mutex became an SRWLOCK here from these numbers; now
-      # it shows what the call through os costs and how SpinLock compares. F5.8, the
-      # fiber switch, for the backend decision. Windows Profile is built only nightly,
-      # and Shipping has the same code generation (D21). The numbers go to this step's
-      # log and to an artifact; they never fail the job, because a shared runner's
-      # timings are noisy.
-      - name: os benchmarks (locks, fiber switch)
+      # The only real Windows the os and job benchmarks run on (Wine cannot pin a
+      # thread). F5.7, the lock benchmark: Mutex became an SRWLOCK here from these
+      # numbers; now it shows what the call through os costs and how SpinLock compares.
+      # F5.8, the fiber switch, for the backend decision. F6, the job system's budgets
+      # (plan 2.1): what a job costs, parallel_for against bare threads, and waking a
+      # worker against a bare futex wake. Windows Profile is built only nightly, and
+      # Shipping has the same code generation (D21). The numbers go to this step's log
+      # and to an artifact; they never fail the job, because a shared runner's timings
+      # are noisy: compare the two sides of one run, not the absolute times.
+      # --timeout: a program that hangs costs 5 minutes, and the others still run.
+      # bench.py's own limit, 30 minutes each, would reach the job's.
+      - name: os and job benchmarks
         id: os-benchmarks
         if: matrix.config == 'Shipping'
         run: >-
-          python scripts/bench.py run --only os_locks os_fiber
-          --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }} --out bench-os.json
+          python scripts/bench.py run --only os_locks os_fiber jobs_overhead jobs_scaling jobs_wake
+          --build-dir build/${{ matrix.preset }} --config ${{ matrix.config }} --timeout 300 --out bench-os.json
         continue-on-error: true
 
-      - name: Upload the os benchmark results
+      - name: Upload the os and job benchmark results
         if: ${{ !cancelled() && steps.os-benchmarks.conclusion != 'skipped' && hashFiles('bench-os.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

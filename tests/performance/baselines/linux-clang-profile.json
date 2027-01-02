@@ -2,9 +2,9 @@
   "schema": 1,
   "mode": "instructions",
   "config": "Profile",
-  "commit": "25f11284826b9476282f3046ef54ebe3b004d781",
-  "date": "2026-12-31T15:32:21+00:00",
-  "host": "80ecf5779b61",
+  "commit": "d1c016b152ea5de316d345e8ebf98f85b6a34ed7",
+  "date": "2027-01-02T10:43:47+00:00",
+  "host": "ba7e9fa729f8",
   "benchmarks": [
     {
       "benchmark": "base_array",
@@ -24,21 +24,21 @@
       "results": [
         {
           "name": "push 16 std",
-          "value": 63.67072,
+          "value": 63.66938,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 100000,
-          "instructions": 6367072
+          "instructions": 6366938
         },
         {
           "name": "push 16 ge",
-          "value": 15.65394,
+          "value": 15.65573,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 100000,
-          "instructions": 1565394
+          "instructions": 1565573
         },
         {
           "name": "push 1024 std",
@@ -51,30 +51,30 @@
         },
         {
           "name": "push 1024 ge",
-          "value": 8.148236146907216,
+          "value": 8.146434036726804,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 99328,
-          "instructions": 809348
+          "instructions": 809169
         },
         {
           "name": "push 2^20 std",
-          "value": 8.349228858947754,
+          "value": 8.349289894104004,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 1048576,
-          "instructions": 8754801
+          "instructions": 8754865
         },
         {
           "name": "push 2^20 ge",
-          "value": 7.348949432373047,
+          "value": 7.349010467529297,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 1048576,
-          "instructions": 7705932
+          "instructions": 7705996
         },
         {
           "name": "iterate 2^20 std",
@@ -96,21 +96,21 @@
         },
         {
           "name": "push moved std",
-          "value": 26.698760986328125,
+          "value": 26.697865804036457,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 98304,
-          "instructions": 2624595
+          "instructions": 2624507
         },
         {
           "name": "push moved ge",
-          "value": 40.020721435546875,
+          "value": 40.018310546875,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 98304,
-          "instructions": 3934197
+          "instructions": 3933960
         }
       ]
     },
@@ -150,21 +150,21 @@
         },
         {
           "name": "ring push std",
-          "value": 12.776596069335938,
+          "value": 12.776626586914062,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 837327
+          "instructions": 837329
         },
         {
           "name": "ring push ge",
-          "value": 13.925994873046875,
+          "value": 13.92596435546875,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 912654
+          "instructions": 912652
         },
         {
           "name": "ring iterate std",
@@ -555,30 +555,30 @@
         },
         {
           "name": "insert 2^16 std",
-          "value": 282.63287353515625,
+          "value": 282.6329040527344,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 18522628
+          "instructions": 18522630
         },
         {
           "name": "insert 2^16 dense",
-          "value": 143.0998992919922,
+          "value": 143.10008239746094,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 9378195
+          "instructions": 9378207
         },
         {
           "name": "insert 2^16 ge",
-          "value": 147.0270538330078,
+          "value": 147.02723693847656,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 9635565
+          "instructions": 9635577
         },
         {
           "name": "iterate 2^16 std",
@@ -609,30 +609,30 @@
         },
         {
           "name": "erase 2^16 std",
-          "value": 349.4027404785156,
+          "value": 349.40281677246094,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 22898458
+          "instructions": 22898463
         },
         {
           "name": "erase 2^16 dense",
-          "value": 221.33151245117188,
+          "value": 221.33169555664062,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 14505182
+          "instructions": 14505194
         },
         {
           "name": "erase 2^16 ge",
-          "value": 228.26425170898438,
+          "value": 228.26443481445312,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 14959526
+          "instructions": 14959538
         }
       ]
     },
@@ -654,12 +654,12 @@
       "results": [
         {
           "name": "insert half std",
-          "value": 265.82398986816406,
+          "value": 265.82337951660156,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 17421041
+          "instructions": 17421001
         },
         {
           "name": "insert half hashset",
@@ -735,12 +735,12 @@
         },
         {
           "name": "insert+erase half std",
-          "value": 303.00791931152344,
+          "value": 303.0097198486328,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 19857927
+          "instructions": 19858045
         },
         {
           "name": "insert+erase half hashset",
@@ -753,21 +753,21 @@
         },
         {
           "name": "insert+erase half ge",
-          "value": 66.34951782226562,
+          "value": 66.34954833984375,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 4348282
+          "instructions": 4348284
         },
         {
           "name": "insert scattered std",
-          "value": 271.3667755126953,
+          "value": 271.36891174316406,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 17784293
+          "instructions": 17784433
         },
         {
           "name": "insert scattered hashset",
@@ -780,12 +780,12 @@
         },
         {
           "name": "insert scattered ge",
-          "value": 105.16937255859375,
+          "value": 105.16902160644531,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 6892380
+          "instructions": 6892357
         },
         {
           "name": "contains scattered std",
@@ -843,12 +843,12 @@
         },
         {
           "name": "insert+erase scattered std",
-          "value": 314.3207550048828,
+          "value": 314.3201446533203,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 20599325
+          "instructions": 20599285
         },
         {
           "name": "insert+erase scattered hashset",
@@ -861,12 +861,12 @@
         },
         {
           "name": "insert+erase scattered ge",
-          "value": 131.23190307617188,
+          "value": 131.23155212402344,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 65536,
-          "instructions": 8600414
+          "instructions": 8600391
         }
       ]
     },
@@ -888,30 +888,30 @@
       "results": [
         {
           "name": "raw",
-          "value": 42.66640625,
+          "value": 42.71640625,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 436904
+          "instructions": 437416
         },
         {
           "name": "slot",
-          "value": 59.42509765625,
+          "value": 59.49501953125,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 608513
+          "instructions": 609229
         },
         {
           "name": "new",
-          "value": 131.4404296875,
+          "value": 131.49345703125,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 1345950
+          "instructions": 1346493
         },
         {
           "name": "frame",
@@ -933,12 +933,12 @@
         },
         {
           "name": "bucket",
-          "value": 73.75078125,
+          "value": 73.6998046875,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10240,
-          "instructions": 755208
+          "instructions": 754686
         }
       ]
     },
@@ -1068,12 +1068,12 @@
         },
         {
           "name": "heap pair",
-          "value": 59.533733974358974,
+          "value": 59.567798477564104,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 99840,
-          "instructions": 5943848
+          "instructions": 5947249
         },
         {
           "name": "heap batch",
@@ -1131,21 +1131,21 @@
       "results": [
         {
           "name": "off",
-          "value": 6.699,
+          "value": 6.6871,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10000,
-          "instructions": 66990
+          "instructions": 66871
         },
         {
           "name": "zone",
-          "value": 36.0192,
+          "value": 10.0193,
           "unit": "instructions/op",
           "budget": null,
           "better": "lower",
           "operations": 10000,
-          "instructions": 360192
+          "instructions": 100193
         },
         {
           "name": "memory",
@@ -1155,6 +1155,87 @@
           "better": "lower",
           "operations": 10000,
           "instructions": 110193
+        }
+      ]
+    },
+    {
+      "benchmark": "jobs_overhead",
+      "title": "what a job costs, on one worker",
+      "mode": "instructions",
+      "environment": {
+        "config": "Profile",
+        "compiler": "clang 22.1.8",
+        "os": "Ubuntu 22.04.5 LTS 7.0.0",
+        "cpu": "Intel(R) Core(TM) i7-4910MQ CPU @ 2.90GHz",
+        "hybrid": false,
+        "pinned_cpu": null,
+        "core_kind": null,
+        "large_pages": "off",
+        "tracy_memory_events": false
+      },
+      "results": [
+        {
+          "name": "empty job, batch of 256",
+          "value": 186.8751502403846,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99840,
+          "instructions": 18657615
+        },
+        {
+          "name": "empty job, one run() each",
+          "value": 344.285296474359,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99840,
+          "instructions": 34373444
+        },
+        {
+          "name": "empty job, caller parked",
+          "value": 202.88297275641025,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99840,
+          "instructions": 20255836
+        },
+        {
+          "name": "run + wait of one job",
+          "value": 410.00015,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 41000015
+        },
+        {
+          "name": "fork-join tree, per job",
+          "value": 347.7962484993998,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99960,
+          "instructions": 34765713
+        },
+        {
+          "name": "parallel_for, empty batch",
+          "value": 39.89858774038461,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 99840,
+          "instructions": 3983475
+        },
+        {
+          "name": "Mutex lock + unlock",
+          "value": 8.00017,
+          "unit": "instructions/op",
+          "budget": null,
+          "better": "lower",
+          "operations": 100000,
+          "instructions": 800017
         }
       ]
     }
