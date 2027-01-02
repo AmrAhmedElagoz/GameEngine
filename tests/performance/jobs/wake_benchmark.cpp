@@ -9,7 +9,8 @@
 //   asleep 4 and 16 ms   the same, only reported
 //   idle at 60 Hz        how much of the whole machine the process uses while each frame has
 //                        half a millisecond of short jobs, and nothing else until the next
-//                        frame: at most 5 %
+//                        frame: at most 5 %. "one busy thread" checks the measurement itself:
+//                        it must be near 100 % of a CPU
 //
 // Two things make the difference repeat, and both were wrong by more than the budget before:
 //   - Job and bare thread run on the same CPU, the session's, which has slept for the same time.
@@ -41,6 +42,8 @@
 
 #if defined(_WIN32)
 #    include <windows.h>
+
+#    include <intrin.h>  // __rdtsc: MSVC has it only here
 #else
 #    include <ctime>
 #endif
@@ -67,22 +70,33 @@ void spin_until(u64 deadline_ns) noexcept
     }
 }
 
-// The CPU time of all threads of this process.
-u64 process_cpu_ns() noexcept
+// The CPU time that all threads of this process have used, and the time now, in the same unit.
+struct CpuTime {
+    u64 used = 0;
+    u64 now = 0;
+};
+
+// Windows: cycles. GetProcessTimes() charges a whole timer tick (15.6 ms) to whatever runs when it
+// ends. A frame here starts right after a tick, when a sleep ends, and is over before the next
+// one, so it read 0 %. The cycles are counted at each thread switch, at the rate of the TSC.
+CpuTime cpu_time() noexcept
 {
 #if defined(_WIN32)
-    FILETIME created;
-    FILETIME exited;
-    FILETIME kernel;
-    FILETIME user;
-    GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
-    const auto ns = [](const FILETIME& time) { return ((u64{time.dwHighDateTime} << 32) | time.dwLowDateTime) * 100; };
-    return ns(kernel) + ns(user);
+    ULONG64 cycles = 0;
+    QueryProcessCycleTime(GetCurrentProcess(), &cycles);
+    return {.used = cycles, .now = __rdtsc()};
 #else
     timespec time = {};
     clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time);
-    return static_cast<u64>(time.tv_sec) * 1'000'000'000 + static_cast<u64>(time.tv_nsec);
+    return {.used = static_cast<u64>(time.tv_sec) * 1'000'000'000 + static_cast<u64>(time.tv_nsec), .now = now_ns()};
 #endif
+}
+
+// How many CPUs the process kept busy from `before` to now.
+f64 busy_cpus(const CpuTime& before) noexcept
+{
+    const CpuTime after = cpu_time();
+    return static_cast<f64>(after.used - before.used) / static_cast<f64>(after.now - before.now);
 }
 
 f64 median(std::vector<f64>& values)
@@ -199,24 +213,32 @@ void measure_wake(ge::bench::Session& session, u32 asleep_ms, u32 samples, f64 b
 void measure_idle(ge::bench::Session& session)
 {
     constexpr u64 kFrameNs = 16'666'667;
+    constexpr u32 kParts = 4;
+    constexpr u64 kGapNs = 50'000;
     const u32 frames = session.pick(300U, 3U);
     const u32 cpus = ge::os::cpu_topology().usable_count;
-    const u64 cpu_before = process_cpu_ns();
-    const u64 begin = now_ns();
-    u64 due = begin;
+
+    // Is the CPU time right at all? One thread that never sleeps must read as about one CPU.
+    ge::os::this_thread::sleep(session.pick(u64{20'000'000}, u64{1000}));  // until the workers sleep
+    const CpuTime before_busy = cpu_time();
+    spin_until(now_ns() + session.pick(u64{200'000'000}, u64{1000}));
+    const f64 one_busy = 100.0 * busy_cpus(before_busy);
+
+    const CpuTime before = cpu_time();
+    u64 due = now_ns();
     u64 jobs_ns = 0;
     for (u32 frame = 0; frame < frames; ++frame) {
         // What a game does that only shows a menu: a few loops and single jobs, one after the
         // other, with short gaps in which the workers spin.
         const u64 start = now_ns();
-        for (u32 part = 0; part < 4; ++part) {
+        for (u32 part = 0; part < kParts; ++part) {
             ge::jobs::parallel_for(32, 1, [](JobRange) { spin_until(now_ns() + 2'000); });
             Counter done;
             for (u32 i = 0; i < 4; ++i) {
                 ge::jobs::run([] { spin_until(now_ns() + 5'000); }, &done);
             }
             ge::jobs::wait(done);
-            spin_until(now_ns() + 50'000);
+            spin_until(now_ns() + kGapNs);
         }
         jobs_ns += now_ns() - start;
         due += kFrameNs;
@@ -224,9 +246,17 @@ void measure_idle(ge::bench::Session& session)
             ge::os::this_thread::sleep(due - now);
         }
     }
-    const auto wall_ns = static_cast<f64>(now_ns() - begin);
-    const f64 percent = 100.0 * static_cast<f64>(process_cpu_ns() - cpu_before) / wall_ns / cpus;
+    const f64 percent = 100.0 * busy_cpus(before) / cpus;
     if (session.quick()) {
+        return;
+    }
+    session.record("one busy thread", one_busy, "% of a CPU");
+    // The gaps alone keep the main thread busy for this long. Half of it, because the OS may run
+    // something else meanwhile. A reading below that is wrong, and must not pass the budget.
+    const f64 least = 100.0 * (kParts * kGapNs) / kFrameNs / cpus / 2;
+    if (!(percent >= least)) {
+        std::printf("  idle at 60 Hz: not measured, the OS reports %.3f %% and at least %.3f %% was used\n", percent,
+                    least);
         return;
     }
     std::printf("  idle at 60 Hz: %.2f %% of %u CPUs; each frame is busy for %.0f us\n", percent, cpus,
