@@ -8,11 +8,15 @@
 //            branches a lot. One thread uses little of its core, and SMT siblings help
 //
 // The speedup is the time of one thread, alone on a performance core, over the time of the loop.
-// The budget is 0.8 times the number of physical cores. What is missing to the full number is
-// mostly the CPU's: with all cores busy it lowers its clock, and efficiency cores are slower
-// than performance cores. So the same loop also runs on bare threads, which spin, take the next
-// batch from a shared number and do nothing else. Hardly anything is faster than that. "of bare"
-// is the part that the job system keeps, and a low value there is its own fault.
+// It says more about the loop and the CPU than about the job system: efficiency cores are slower
+// than performance cores, and the clock goes down when all are busy. So the same loop also runs
+// on bare threads, which spin, take the next batch from a shared number and do nothing else. "of
+// bare" is how fast parallel_for is next to them. The budget: at least 95 %.
+//
+// All of it from the average time of a loop, because a frame pays for its slow loops, too. Bare
+// threads are faster in most loops, and much slower in some: when another program needs a CPU, it
+// takes that of a thread in the middle of a batch. Idle workers offer theirs (yield() in spin(),
+// Run.cpp). "median" shows the usual loop. Above 100 % is no mistake.
 //
 // Loops of 256 batches of 5 to 100 us. "all" is the default number of workers, one thread per
 // logical CPU; "cores" is one thread per physical core. One thread, bare threads and
@@ -210,7 +214,7 @@ private:
 
 // Smaller in a smoke run; set in main().
 u32 g_rounds = 15;
-u32 g_loops = 9;                // measured per round
+u64 g_measure_ns = 25'000'000;  // per round
 u64 g_warm_up_ns = 30'000'000;  // before them
 bool g_smoke = false;
 bool g_wrong = false;
@@ -223,17 +227,25 @@ f64 median(std::vector<f64>& values)
     return values[values.size() / 2];
 }
 
+f64 average(const std::vector<f64>& values)
+{
+    f64 sum = 0;
+    for (const f64 value : values) {
+        sum += value;
+    }
+    return sum / static_cast<f64>(values.size());
+}
+
 void measure_loops(std::vector<f64>& out, u64 expected, auto&& loop)
 {
     const u64 warm_until = now_ns() + g_warm_up_ns;
-    for (u32 measured = 0; measured < g_loops;) {
+    for (u64 end = 0; end < warm_until + g_measure_ns;) {
         std::fill(std::begin(g_loop.results), std::end(g_loop.results), u64{0});
         const u64 start = now_ns();
         loop();
-        const u64 end = now_ns();
+        end = now_ns();
         if (start >= warm_until) {
             out.push_back(static_cast<f64>(end - start));
-            ++measured;
         }
         if (g_loop.sum() != expected) {
             g_wrong = true;
@@ -250,7 +262,7 @@ void start_jobs(u32 workers)
     }
 }
 
-// workers: besides the main thread. budget: for the speedup, 0 for none.
+// workers: besides the main thread. budget: for the part of bare, 0 for none.
 void compare(const Kernel& kernel, u32 batch_us, u32 workers, const char* threads_name, f64 budget)
 {
     g_loop.kernel = &kernel;
@@ -277,20 +289,24 @@ void compare(const Kernel& kernel, u32 batch_us, u32 workers, const char* thread
             break;
         }
     }
-    const f64 one_thread = median(alone);
-    const f64 bare_speedup = one_thread / median(bare);
-    const f64 speedup = one_thread / median(ours);
     if (g_smoke) {
         return;
     }
+    const f64 one_thread = average(alone);
+    const f64 bare_speedup = one_thread / average(bare);
+    const f64 speedup = one_thread / average(ours);
+    const f64 of_bare = average(bare) / average(ours);
+    const f64 median_of_bare = median(bare) / median(ours);
     char name[64];
     std::snprintf(name, sizeof(name), "%s %u us, %s", kernel.name, batch_us, threads_name);
-    std::printf("  %-22s %7u   %7.2fx %7.2fx   %6.1f %%\n", name, workers + 1, bare_speedup, speedup,
-                100.0 * speedup / bare_speedup);
+    std::printf("  %-22s %7u   %7.2fx %7.2fx   %6.1f %%   %6.1f %%\n", name, workers + 1, bare_speedup, speedup,
+                100.0 * of_bare, 100.0 * median_of_bare);
     std::fflush(stdout);
-    g_session->record(name, speedup, "speedup", budget, ge::bench::Better::higher);
+    g_session->record(name, speedup, "speedup", 0, ge::bench::Better::higher);
     std::snprintf(name, sizeof(name), "%s %u us, %s, of bare", kernel.name, batch_us, threads_name);
-    g_session->record(name, speedup / bare_speedup, "ratio", 0, ge::bench::Better::higher);
+    g_session->record(name, of_bare, "ratio", budget, ge::bench::Better::higher);
+    std::snprintf(name, sizeof(name), "%s %u us, %s, median", kernel.name, batch_us, threads_name);
+    g_session->record(name, median_of_bare, "ratio", 0, ge::bench::Better::higher);
 }
 
 u32 physical_cores()
@@ -313,7 +329,7 @@ int main(int argc, char** argv)
     g_session = &session;
     g_smoke = session.quick();
     g_rounds = session.pick(g_rounds, 1U);
-    g_loops = session.pick(g_loops, 1U);
+    g_measure_ns = session.pick(g_measure_ns, u64{1});
     g_warm_up_ns = session.pick(g_warm_up_ns, u64{0});
 
     if (!ge::os::initialize({.app_name = "bench", .start_profiler = !g_smoke, .video = false, .gamepads = false})) {
@@ -332,7 +348,6 @@ int main(int argc, char** argv)
     const u32 all = ge::jobs::worker_count();
     ge::jobs::shutdown();
     const u32 cores = physical_cores();
-    const f64 budget = 0.8 * cores;
 
     for (Kernel& kernel : g_kernels) {
         g_loop.kernel = &kernel;
@@ -341,11 +356,11 @@ int main(int argc, char** argv)
         kernel.ns_per_step = alone_ns() / kBatches / g_loop.steps;
     }
 
-    std::printf("%u physical cores, so the budget is %.1fx\n", cores, budget);
-    std::printf("  %-22s %7s   %8s %8s   %s\n", "loop", "threads", "bare", "ours", "of bare");
+    std::printf("%u physical cores; averages, and the median of bare\n", cores);
+    std::printf("  %-22s %7s   %8s %8s   %8s   %8s\n", "loop", "threads", "bare", "ours", "of bare", "median");
     for (const Kernel& kernel : g_kernels) {
         for (const u32 batch_us : {5U, 20U, 100U}) {
-            compare(kernel, batch_us, all, "all", batch_us == 20 ? budget : 0);
+            compare(kernel, batch_us, all, "all", batch_us == 20 ? 0.95 : 0);
         }
         if (cores > 1 && cores - 1 != all) {
             compare(kernel, 20, cores - 1, "cores", 0);
