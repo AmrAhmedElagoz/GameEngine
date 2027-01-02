@@ -10,11 +10,14 @@
 # the newest earlier run and saved under the commit. "Compiler cache statistics" in
 # each job shows the hits.
 #
-# Still missing from F0.4: the cross-OS checksum job (needs F7.3), which the nightly
-# v2 build then runs too. Still missing from F0.8: comparing the instruction counts
-# with a committed baseline (tests/performance/baselines/linux-clang-profile.json),
-# which waits for the first baseline taken from this workflow's own artifact. Self-hosted reference runners (D17) come later and never
-# run builds from forks.
+# G6, the same checksum on both OSes: no job compares them. The job system's stress
+# test (F7.3, ctest's stress.jobs) has the expected checksum in its source, so every
+# entry checks it, the nightly v2 build too.
+#
+# Still missing from F0.8: comparing the instruction counts with a committed baseline
+# (tests/performance/baselines/linux-clang-profile.json), which waits for the first
+# baseline taken from this workflow's own artifact. Self-hosted reference runners
+# (D17) come later and never run builds from forks.
 #
 # Toolchain versions come from cmake/toolchain.json; the job fails if the
 # installed compiler reports a different version (D2).
@@ -63,8 +66,9 @@ jobs:
           # Defaults: unity ON, warnings_as_errors ON, baseline v3.
           # D25: the one non-unity entry; every other entry is a unity build.
           # lint: the format and clang-tidy check of the changed lines (F0.6).
-          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF", warnings_as_errors: "ON", baseline: v3, lint: true, tidy_all: false }
-          # newer_ubuntu: the unit tests also run on newer Ubuntus (job newer-ubuntu).
+          - { compiler: clang, preset: linux-clang, config: Debug, unity: "OFF", warnings_as_errors: "ON", baseline: v3, lint: true, tidy_all: false, stress_long: false }
+          # newer_ubuntu: the unit tests and the job stress test also run on newer
+          # Ubuntus (job newer-ubuntu).
           - { compiler: clang, preset: linux-clang, config: Development, newer_ubuntu: true }
           - { compiler: clang, preset: linux-clang, config: Profile }
           - { compiler: clang, preset: linux-clang, config: Shipping, newer_ubuntu: true }
@@ -250,6 +254,20 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure --timeout 600
 
+      # F7.3: ctest runs one pass, with seed 1. This runs pass after pass for 600 s, each
+      # with the next seed, starting from the run's number, so that every night has new
+      # ones and a repeated run has the same. A failed result is printed with the options
+      # that run it again. Only nightly entries have stress_long, so pull requests do not
+      # wait for it. The time limit is for a hang, which then fails this step and still
+      # lets the compiler cache be saved.
+      - name: Job stress test, long run
+        if: matrix.stress_long
+        timeout-minutes: 15
+        run: |
+          seed=$((${{ github.run_number }} * 10000))   # a run does far fewer passes
+          build/${{ matrix.preset }}/tests/performance/jobs/${{ matrix.config }}/ge_stress_jobs \
+            --seconds 600 --seed $seed --delay-seed $seed
+
       # F0.8 (D17): instructions per operation of every benchmark that is not
       # nightly-only, under callgrind (about 2 s). Counts, unlike timings, are the same
       # on any runner to about 1 %, so a pull request can be checked against them. The
@@ -294,13 +312,15 @@ jobs:
 
       # A tar file, because artifacts lose the executable bit. With the .dwo files:
       # the cpptrace test reads its own debug info. The .debug files are symbols, not programs.
-      - name: Pack the unit tests for newer Ubuntus
+      - name: Pack the unit tests and the job stress test for newer Ubuntus
         if: matrix.newer_ubuntu
         run: |
-          find build/${{ matrix.preset }}/tests/unit -path "*/${{ matrix.config }}/*" -type f \
-            \( -name 'ge_test_*' ! -name '*.debug' -o -name '*.dwo' \) -print0 | tar -czf unit-tests.tar.gz --null -T -
+          find build/${{ matrix.preset }}/tests/unit build/${{ matrix.preset }}/tests/performance/jobs \
+            -path "*/${{ matrix.config }}/*" -type f \
+            \( \( -name 'ge_test_*' -o -name 'ge_stress_*' \) ! -name '*.debug' -o -name '*.dwo' \) \
+            -print0 | tar -czf unit-tests.tar.gz --null -T -
 
-      - name: Upload the unit tests
+      - name: Upload the packed tests
         if: matrix.newer_ubuntu
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -375,11 +395,11 @@ jobs:
         with:
           name: unit-tests-${{ matrix.config }}
 
-      - name: Run the unit tests
+      - name: Run the unit tests and the job stress test
         run: |
           grep PRETTY_NAME /etc/os-release
           tar -xzf unit-tests.tar.gz
-          mapfile -t tests < <(find build -type f -name 'ge_test_*' -executable | sort)
+          mapfile -t tests < <(find build -type f \( -name 'ge_test_*' -o -name 'ge_stress_*' \) -executable | sort)
           if [ ${#tests[@]} -eq 0 ]; then echo "no tests in the archive"; exit 1; fi
           status=0
           for t in "${tests[@]}"; do
@@ -397,6 +417,7 @@ jobs:
     timeout-minutes: 60
     container:
       image: ubuntu:22.04
+      options: ${{ matrix.container_options }}   # as in the linux job, for TSan
     strategy:
       fail-fast: false
       matrix:
@@ -404,7 +425,10 @@ jobs:
           # Warnings as errors are off: the v2 build has two unused-code warnings in
           # base's cpu_check.cpp. Turn them on once those are fixed.
           - { compiler: clang, preset: linux-clang, config: Development, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
-          - { compiler: clang, preset: linux-clang, config: Shipping, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false }
+          - { compiler: clang, preset: linux-clang, config: Shipping, baseline: v2, warnings_as_errors: "OFF", unity: "ON", newer_ubuntu: false, stress_long: true }
+          # F7.3: TSan finds missing synchronization also where the results are right, so
+          # the long stress run is worth most here. The rest is the pull request entry.
+          - { compiler: clang, preset: linux-clang-tsan, config: Debug, baseline: v3, warnings_as_errors: "ON", unity: "ON", newer_ubuntu: false, stress_long: true, container_options: "--security-opt seccomp=unconfined" }
           # F0.6: clang-tidy over every file needs a non-unity compilation database.
           - { compiler: clang, preset: linux-clang, config: Debug, baseline: v3, warnings_as_errors: "ON", unity: "OFF", newer_ubuntu: false, lint: false, tidy_all: true }
     env: *linux-env

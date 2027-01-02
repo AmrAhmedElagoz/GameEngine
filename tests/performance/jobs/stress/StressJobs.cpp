@@ -53,6 +53,21 @@ void spin(u32 pauses) noexcept
     }
 }
 
+// Gives the CPU to other threads for that long, well below a millisecond.
+void pause_for(u32 ns) noexcept
+{
+#if defined(_WIN32)
+    // A sleep lasts until the next timer tick there, up to 16 ms, and the run would take 20 times
+    // as long.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds(ns);
+    while (std::chrono::steady_clock::now() < until) {
+        ge::os::this_thread::yield();
+    }
+#else
+    ge::os::this_thread::sleep(ns);
+#endif
+}
+
 // Rare, because a round has thousands of jobs: most of them go on at once. place: which of a
 // job's delays this is.
 void delay(u64 id, u32 place) noexcept
@@ -63,7 +78,7 @@ void delay(u64 id, u32 place) noexcept
     Random random(hash_combine(g_delay_seed, id), place);
     const u32 roll = random.below(8192);
     if (roll == 0) {
-        ge::os::this_thread::sleep(20'000);
+        pause_for(20'000);
     } else if (roll < 32) {
         ge::os::this_thread::yield();
     } else if (roll < 256) {
@@ -79,7 +94,7 @@ void delay_stage(u64 id) noexcept
     Random random(hash_combine(g_delay_seed, id), 0);
     const u32 roll = random.below(8);
     if (roll == 0) {
-        ge::os::this_thread::sleep(20'000 + 1000 * u64{random.below(50)});
+        pause_for(20'000 + 1000 * random.below(50));
     } else if (roll == 1) {
         ge::os::this_thread::yield();
     } else if (roll < 6) {
